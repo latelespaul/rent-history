@@ -281,7 +281,8 @@ public class AdminQueueService {
 		Property p = t.getProperty();
 		List<String> details = new ArrayList<>();
 		details.add("Tenant " + name(t.getTenant()) + " · Owner " + name(t.getLandlord()));
-		details.add("From " + t.getStartDate() + (t.getEndDate() == null ? "" : " to " + t.getEndDate())
+		details.add((t.getStartDate() == null ? "Dates not given"
+			: "From " + t.getStartDate() + (t.getEndDate() == null ? "" : " to " + t.getEndDate()))
 			+ " · " + (t.getInitialRentInr() == null ? "Rent not shared" : "Rent " + rupees(t.getInitialRentInr()) + " / month"));
 		details.add(t.getConfirmedAt() != null ? "Confirmed by both" : "Not confirmed by the other side");
 		return new QueueItem(QueueType.TENANCY, t.getPublicId().toString(), homeLabel(p),

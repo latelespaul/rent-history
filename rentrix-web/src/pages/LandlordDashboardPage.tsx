@@ -108,7 +108,7 @@ function PropertyRow({ property, tenancy }: { property: PropertyDetail; tenancy?
           <Button asChild size="sm" variant="outline">
             <Link to={`/tenancies/new?property=${property.id}`}>
               <TenancyIcon />
-              Invite a tenant
+              Add a tenant
             </Link>
           </Button>
         )}
@@ -210,7 +210,7 @@ function OwnerDashboard() {
             <Button asChild variant="outline">
               <Link to="/tenancies/new">
                 <TenancyIcon />
-                Invite a tenant
+                Add a tenant
               </Link>
             </Button>
             <Button asChild>
@@ -311,7 +311,7 @@ function OwnerDashboard() {
               <EmptyState
                 icon="tenancy"
                 title="No tenancies yet"
-                description="Invite a tenant from one of your published properties."
+                description="Add a tenant on one of your published properties."
               />
             ) : (
               lets.map((t) => <TenancyCard key={t.id} tenancy={t} />)

@@ -64,9 +64,17 @@ export function deleteTenancy(id: string): Promise<void> {
   return api.delete<void>(path(id))
 }
 
-/** `POST /tenancies/{id}/confirm`: the counterparty, approval-gated (D-35). */
+/**
+ * `POST /tenancies/{id}/confirm`: the counterparty confirms a request, or backs a one-sided stay
+ * that already stands ("Yes, I rented it", "Owner confirmed").
+ */
 export function confirmTenancy(id: string): Promise<Tenancy> {
   return api.post<Tenancy>(`${path(id)}/confirm`)
+}
+
+/** `POST /tenancies/{id}/not-me`: the tenant an owner's add linked says it is not them (LT-4). */
+export function notMeTenancy(id: string): Promise<Tenancy> {
+  return api.post<Tenancy>(`${path(id)}/not-me`)
 }
 
 /** `POST /tenancies/{id}/decline` with an optional reason; never gated (D-35). */

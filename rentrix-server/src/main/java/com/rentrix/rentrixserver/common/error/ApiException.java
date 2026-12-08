@@ -27,7 +27,7 @@ public class ApiException extends RuntimeException {
 	 * id_verification_required} also set it until D-163 opened posting to every signed-in user.)
 	 */
 	private final List<String> missing;
-	/** The clashing tenancy's period on {@code 409 tenancy_overlap}; empty otherwise. */
+	/** The clashing tenancy's period on {@code 409 tenancy_overlap} and {@code 409 tenancy_exists}; empty otherwise. */
 	private final Map<String, String> conflict;
 
 	public ApiException(HttpStatus status, String code, String detail) {
@@ -82,6 +82,15 @@ public class ApiException extends RuntimeException {
 	 */
 	public static ApiException tenancyOverlap(String detail, Map<String, String> conflict) {
 		return new ApiException(HttpStatus.CONFLICT, "tenancy_overlap", detail, List.of(), HttpHeaders.EMPTY, Map.of(),
+			List.of(), conflict);
+	}
+
+	/**
+	 * 409 {@code tenancy_exists} (landlord-adds-tenant LT-8): the same stay is already recorded by the other side.
+	 * {@code conflict} carries that tenancy's {@code tenancyId} (sent only to a party of it) and its period.
+	 */
+	public static ApiException tenancyExists(String detail, Map<String, String> conflict) {
+		return new ApiException(HttpStatus.CONFLICT, "tenancy_exists", detail, List.of(), HttpHeaders.EMPTY, Map.of(),
 			List.of(), conflict);
 	}
 

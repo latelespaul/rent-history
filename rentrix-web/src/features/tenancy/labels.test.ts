@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { rentChangeMonths } from "./labels"
+import type { Tenancy } from "@/types/api"
+import { counterparty, linkLabel, rentChangeMonths, rentLine } from "./labels"
 
 describe("rentChangeMonths", () => {
   it("opens an ended tenancy on its last month, inside the tenancy period", () => {
@@ -22,5 +23,32 @@ describe("rentChangeMonths", () => {
       max: "2027-01",
       initial: "2027-01",
     })
+  })
+})
+
+describe("an owner's add (landlord-adds-tenant S3)", () => {
+  const added = {
+    myRole: "LANDLORD",
+    tenant: null,
+    tenantLabel: "Priya S.",
+    inviteEmail: "p***@g***.com",
+    linkState: "WAITING",
+    startDate: null,
+    endDate: null,
+    status: "ACTIVE",
+    currentRentInr: 25000,
+    currentRentFrom: null,
+    initialRentInr: 25000,
+  } as unknown as Tenancy
+
+  it("shows the owner's label and Not linked yet, never who matched", () => {
+    expect(counterparty(added)).toBe("Tenant Priya S.")
+    expect(linkLabel(added)).toBe("Not linked yet")
+    expect(linkLabel({ ...added, linkState: "CONFIRMED" })).toBe("Tenant confirmed")
+    expect(linkLabel({ ...added, myRole: "TENANT" })).toBeNull()
+  })
+
+  it("reads a rent with no from-month when undated", () => {
+    expect(rentLine(added)).toBe("Current rent ₹25,000 / month")
   })
 })

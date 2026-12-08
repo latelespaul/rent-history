@@ -4,7 +4,11 @@ import type { TenancyStatus } from "@/types/api"
 export const OPENS_AFTER_DAYS = 60
 
 export type ReviewWindow =
-  { state: "open" } | { state: "not_yet"; opens: string } | { state: "none" }
+  | { state: "open" }
+  | { state: "not_yet"; opens: string }
+  | { state: "none" }
+  /** A running stay with no move-in date: the review form asks for the month first (LT-12). */
+  | { state: "needs_start" }
 
 function plusDays(date: string, days: number): string {
   const d = new Date(`${date.slice(0, 10)}T00:00:00Z`)
@@ -14,10 +18,13 @@ function plusDays(date: string, days: number): string {
 
 /** Whether a tenancy can be reviewed on `today` (`YYYY-MM-DD`), as `ReviewWindow.isOpen` decides. */
 export function reviewWindow(
-  tenancy: { status: TenancyStatus; startDate: string; endDate?: string | null },
+  tenancy: { status: TenancyStatus; startDate: string | null; endDate?: string | null },
   today: string,
 ): ReviewWindow {
   if (tenancy.status !== "ACTIVE" && tenancy.status !== "ENDED") return { state: "none" }
+  // An undated stay is open once it has ended, and needs a move-in month while it runs (LT-12).
+  if (!tenancy.startDate)
+    return tenancy.status === "ENDED" ? { state: "open" } : { state: "needs_start" }
   const end = tenancy.status === "ENDED" && tenancy.endDate ? tenancy.endDate.slice(0, 10) : null
   const afterSixty = plusDays(tenancy.startDate, OPENS_AFTER_DAYS)
   const opens = end && end < afterSixty ? end : afterSixty

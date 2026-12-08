@@ -58,7 +58,7 @@ export default function MyTenanciesPage() {
             {isLandlord ? (
               <Link to="/tenancies/new">
                 <PlusIcon />
-                Invite a tenant
+                Add a tenant
               </Link>
             ) : (
               // "Which home did you rent?" first, then the tenancy form (captain 2026-11-28); a
@@ -148,7 +148,7 @@ export default function MyTenanciesPage() {
                   title="Nothing here"
                   description={
                     isLandlord
-                      ? "Invite a tenant from one of your published properties."
+                      ? "Add a tenant on one of your published properties."
                       : side === "LANDLORD"
                         ? "Add a home you own: its tenancies show here."
                         : "Add the home you rent or rented: your tenancy shows at once."

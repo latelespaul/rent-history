@@ -56,6 +56,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -105,6 +106,7 @@ public class TenancyService {
 	private final RatingRecomputer ratings;
 	private final EditHistory history;
 	private final AccessTokenService tokens;
+	private final TenantMatcher matcher;
 	private final Clock clock;
 
 	// ---------------------------------------------------------------- reads
@@ -156,43 +158,44 @@ public class TenancyService {
 			.filter(p -> p.getStatus().isPublic() || p.getLandlord().getId().equals(me.getId()))
 			.orElseThrow(() -> ApiException.notFound("Property"));
 		boolean asLandlord = property.getLandlord().getId().equals(me.getId());
+		if (asLandlord) {
+			return addByOwner(request, me, property, caller);
+		}
 		// A home a tenant added while its landlord is not on the platform (D-139) has nobody to confirm, and a
 		// tenant's own "Add your home" record never waits for the owner (D-142): the period stands at once,
 		// one-sided and without the green tick (D-132).
-		boolean oneSided = !asLandlord && (selfRecorded || UnclaimedLandlord.is(property.getLandlord()));
+		boolean oneSided = selfRecorded || UnclaimedLandlord.is(property.getLandlord());
+		if (request.startDate() == null) {
+			throw ApiException.validation(List.of(new ApiProblem.FieldError("startDate", "required",
+				"Enter the start date.")));
+		}
 		requireDates(request.startDate(), request.endDate());
 		// The rent may stay unshared only on a tenant's own one-sided record; the other side confirms a real number.
 		if (request.initialRentInr() == null && !oneSided) {
 			throw ApiException.validation(List.of(new ApiProblem.FieldError("initialRentInr", "required",
 				"Enter the monthly rent.")));
 		}
-		String inviteEmail = null;
-		if (asLandlord) {
-			requireRole(me, Role.LANDLORD);
-			if (!property.getStatus().isPublic()) {
-				throw ApiException.rule("property_not_listed",
-					"Tenancies can be recorded only on a listing an admin approved.");
-			}
-			inviteEmail = normaliseEmail(request.counterpartyEmail());
-			if (inviteEmail == null) {
-				throw ApiException.validation(List.of(new ApiProblem.FieldError("counterpartyEmail", "required",
-					"Enter the tenant's email address.")));
-			}
-			if (inviteEmail.equals(normaliseEmail(me.getEmail()))) {
-				throw ApiException.rule("invite_self", "You cannot invite yourself as the tenant.");
-			}
-		} else {
-			requireRole(me, Role.TENANT);
-			if (property.getStatus() != PropertyStatus.PUBLISHED) {
-				throw ApiException.rule("property_not_listed", "This home is not listed yet.");
-			}
-			if (request.counterpartyEmail() != null && !request.counterpartyEmail().isBlank()) {
-				throw ApiException.validation(List.of(new ApiProblem.FieldError("counterpartyEmail", "not_allowed",
-					"Only the landlord names the other party; the property's landlord confirms your request.")));
+		requireRole(me, Role.TENANT);
+		if (property.getStatus() != PropertyStatus.PUBLISHED) {
+			throw ApiException.rule("property_not_listed", "This home is not listed yet.");
+		}
+		List<ApiProblem.FieldError> named = new ArrayList<>();
+		for (String field : List.of("counterpartyEmail", "counterpartyPhone", "counterpartyName")) {
+			String value = switch (field) {
+				case "counterpartyEmail" -> request.counterpartyEmail();
+				case "counterpartyPhone" -> request.counterpartyPhone();
+				default -> request.counterpartyName();
+			};
+			if (value != null && !value.isBlank()) {
+				named.add(new ApiProblem.FieldError(field, "not_allowed",
+					"Only the landlord names the other party; the property's landlord confirms your request."));
 			}
 		}
+		if (!named.isEmpty()) {
+			throw ApiException.validation(named);
+		}
 		requireEmailVerified(me);
-		approvals.require(me, asLandlord ? Role.LANDLORD : Role.TENANT);
+		approvals.require(me, Role.TENANT);
 		if (!oneSided
 			&& tenancies.countInitiatedBy(me.getId(), TenancyStatus.PENDING_CONFIRMATION) >= MAX_PENDING) {
 			throw ApiException.rule("too_many_pending", "You already have " + MAX_PENDING
@@ -209,40 +212,183 @@ public class TenancyService {
 		tenancy.setInitialRentInr(request.initialRentInr());
 		tenancy.setDepositInr(request.depositInr());
 		tenancy.setStatus(TenancyStatus.PENDING_CONFIRMATION);
-		tenancy.setInitiatedBy(asLandlord ? TenancyParty.LANDLORD : TenancyParty.TENANT);
-		if (asLandlord) {
-			tenancy.setInviteEmail(inviteEmail);
-			users.findByEmail(inviteEmail)
-				.filter(user -> user.getDeletedAt() == null && user.getEmailVerifiedAt() != null
-					&& user.hasRole(Role.TENANT))
-				.ifPresent(tenancy::setTenant);
-		} else {
-			tenancy.setTenant(me);
-			requireNoOverlap(tenancy, HOLDS_DATES);
-		}
+		tenancy.setInitiatedBy(TenancyParty.TENANT);
+		tenancy.setTenant(me);
+		requireNoOverlap(tenancy, HOLDS_DATES);
 		if (oneSided) {
 			return startOneSided(tenancy, me, caller);
 		}
 		Tenancy saved = tenancies.saveAndFlush(tenancy);
-
-		if (saved.getTenant() == null) {
-			String raw = InviteTokens.newToken();
-			InviteToken invite = new InviteToken();
-			invite.setTenancy(saved);
-			invite.setTokenHash(InviteTokens.hash(raw));
-			invite.setEmail(inviteEmail);
-			invite.setExpiresAt(now().plus(CONFIRM_WINDOW));
-			invites.save(invite);
-			notifier.invite(saved, raw);
-		} else {
-			notifier.confirmRequest(saved, asLandlord ? saved.getTenant() : saved.getLandlord());
-		}
+		notifier.confirmRequest(saved, saved.getLandlord());
 		return view(saved, me, caller);
 	}
 
 	/**
+	 * The owner adds a tenant (landlord-adds-tenant S3): every field optional, the stay stands at once, one-sided,
+	 * "Not verified yet" (LT-1). The typed contact is kept privately and links the tenant's account silently when exactly
+	 * one active account has that verified email or phone (LT-3); the answer is the same either way. A contact that
+	 * names the tenant of a tenant's own standing record on this home answers {@code 409 tenancy_exists} with that
+	 * tenancy, so the owner confirms it instead (LT-8). Dates are optional (LT-12): an undated stay holds no dates,
+	 * skips the overlap checks and is {@code ENDED} without an end date when {@code livesThere} is false.
+	 */
+	private TenancyView addByOwner(CreateTenancyRequest request, User me, Property property,
+		AuthenticatedUser caller) {
+		requireRole(me, Role.LANDLORD);
+		if (!property.getStatus().isPublic()) {
+			throw ApiException.rule("property_not_listed",
+				"Tenancies can be recorded only on a listing an admin approved.");
+		}
+		List<ApiProblem.FieldError> errors = new ArrayList<>();
+		TenantMatcher.Contact contact = matcher.contact(request.counterpartyName(), request.counterpartyEmail(),
+			request.counterpartyPhone(), "counterpartyPhone", errors);
+		LocalDate start = request.startDate();
+		LocalDate end = request.endDate();
+		boolean livesThere = !Boolean.FALSE.equals(request.livesThere());
+		ownerDates(start, end, livesThere, errors);
+		if (!errors.isEmpty()) {
+			throw ApiException.validation(errors);
+		}
+		if (matcher.isOwn(contact, me)) {
+			throw ApiException.rule("invite_self", "You cannot add yourself as the tenant.");
+		}
+		requireEmailVerified(me);
+		approvals.require(me, Role.LANDLORD);
+		if (start != null) {
+			requireHomeFree(property, null, start, end, me);
+		}
+		requireNotRecordedByTenant(property, contact);
+
+		Tenancy tenancy = new Tenancy();
+		tenancy.setProperty(property);
+		tenancy.setLandlord(property.getLandlord());
+		tenancy.setStartDate(start);
+		tenancy.setEndDate(end);
+		tenancy.setInitialRentInr(request.initialRentInr());
+		tenancy.setDepositInr(request.depositInr());
+		tenancy.setInitiatedBy(TenancyParty.LANDLORD);
+		setContact(tenancy, contact);
+		boolean ended = end != null || !livesThere;
+		tenancy.setStatus(ended ? TenancyStatus.ENDED : TenancyStatus.ACTIVE);
+		if (ended) {
+			tenancy.setEndedAt(now());
+		}
+		matcher.match(contact, me).filter(user -> !holdsOverlap(tenancy, user)).ifPresent(tenancy::setTenant);
+		Tenancy saved = tenancies.saveAndFlush(tenancy);
+		// One side only, like a tenant's own record (D-25): the rent waits for the tenant's confirmation; an undated
+		// stay keeps it on initial_rent_inr only until a move-in month is set (LT-12).
+		writeFirstRecord(saved, me, RentRecordStatus.PROPOSED);
+		if (saved.getTenant() != null) {
+			notifier.addedYou(saved, saved.getTenant());
+		} else if (saved.getInviteEmail() != null) {
+			sendInvite(saved);
+		}
+		log.info("Tenancy {} added by its owner", saved.getPublicId());
+		return view(saved, me, caller);
+	}
+
+	/**
+	 * The owner's dates (LT-12): both optional; a start date follows the usual rules, an end date needs a start date,
+	 * and a dated stay the tenant left ({@code livesThere} false) needs its end date, so no dated stay runs open-ended.
+	 */
+	private void ownerDates(LocalDate start, LocalDate end, boolean livesThere, List<ApiProblem.FieldError> errors) {
+		if (start == null) {
+			if (end != null) {
+				errors.add(new ApiProblem.FieldError("startDate", "required",
+					"Enter the move-in date too, or leave both dates empty."));
+			}
+			return;
+		}
+		try {
+			requireDates(start, end);
+		} catch (ApiException e) {
+			errors.addAll(e.getErrors());
+			return;
+		}
+		if (!livesThere && end == null) {
+			errors.add(new ApiProblem.FieldError("endDate", "required",
+				"Enter the move-out date, or tick \"They still live here\"."));
+		}
+	}
+
+	/**
+	 * LT-8: the typed contact names the tenant of a tenant's own standing record on this home (one-sided, not yet
+	 * confirmed): {@code 409 tenancy_exists} with that tenancy, of which the owner is a party, so they confirm it.
+	 */
+	private void requireNotRecordedByTenant(Property property, TenantMatcher.Contact contact) {
+		if (!contact.reachable()) {
+			return;
+		}
+		tenancies.findByPropertyIdAndStatusIn(property.getId(), CONFIRMED).stream()
+			.filter(t -> t.getInitiatedBy() == TenancyParty.TENANT && t.getConfirmedAt() == null)
+			.filter(t -> matcher.names(contact, t.getTenant()))
+			.findFirst()
+			.ifPresent(existing -> {
+				Map<String, String> conflict = new LinkedHashMap<>();
+				conflict.put("tenancyId", existing.getPublicId().toString());
+				if (existing.getStartDate() != null) {
+					conflict.put("from", YearMonth.from(existing.getStartDate()).toString());
+				}
+				if (existing.getEndDate() != null) {
+					conflict.put("to", YearMonth.from(existing.getEndDate()).toString());
+				}
+				conflict.put("status", existing.getStatus().name());
+				throw ApiException.tenancyExists("This tenant already recorded their stay at this home. Confirm it "
+					+ "instead of adding it again.", conflict);
+			});
+	}
+
+	/** A silent match never links a tenant who already holds overlapping dates on the home (D-23). */
+	private boolean holdsOverlap(Tenancy tenancy, User tenant) {
+		if (tenancy.getStartDate() == null) {
+			return false;
+		}
+		return !tenancies.lockOverlapping(tenancy.getProperty().getId(), tenant.getId(), -1L, HOLDS_DATES,
+			tenancy.getStartDate(), tenancy.getEndDate() == null ? OPEN_END : tenancy.getEndDate()).isEmpty();
+	}
+
+	private static void setContact(Tenancy tenancy, TenantMatcher.Contact contact) {
+		tenancy.setTenantName(contact.name());
+		tenancy.setInviteEmail(contact.email());
+		tenancy.setInvitePhoneHmac(contact.phoneHmac());
+		tenancy.setInvitePhoneLast4(contact.phoneLast4());
+	}
+
+	/** The contact did its job once the tenant stands behind the stay, or goes with the owner's account (LT-2, LT-10). */
+	private static void clearContact(Tenancy tenancy) {
+		setContact(tenancy, TenantMatcher.Contact.NONE);
+	}
+
+	/** A single-use emailed link to the typed address (§5.12); the claim links whoever signs in with it. */
+	private void sendInvite(Tenancy tenancy) {
+		String raw = InviteTokens.newToken();
+		InviteToken invite = new InviteToken();
+		invite.setTenancy(tenancy);
+		invite.setTokenHash(InviteTokens.hash(raw));
+		invite.setEmail(tenancy.getInviteEmail());
+		invite.setExpiresAt(now().plus(CONFIRM_WINDOW));
+		invites.save(invite);
+		notifier.invite(tenancy, raw);
+	}
+
+	/** The starting rent as a rent record from the move-in month; none while the rent or the start date is missing. */
+	private void writeFirstRecord(Tenancy tenancy, User addedBy, RentRecordStatus status) {
+		if (tenancy.getInitialRentInr() == null || tenancy.getStartDate() == null) {
+			return;
+		}
+		RentRecord first = new RentRecord();
+		first.setTenancy(tenancy);
+		first.setEffectiveFrom(tenancy.getStartDate().withDayOfMonth(1));
+		first.setMonthlyRentInr(tenancy.getInitialRentInr());
+		first.setAddedBy(addedBy);
+		first.setStatus(status);
+		rentRecords.save(first);
+	}
+
+	/**
 	 * {@code POST /tenancy-invites/claim}: binds a landlord's invite to the caller, whose verified email must equal
-	 * the invited one (D-34). The caller then confirms or declines like any counterparty.
+	 * the invited one (D-34). The caller then confirms or declines like any counterparty. Since S3 an owner's stay
+	 * stands at once (LT-1), so the claim also takes a one-sided {@code ACTIVE}/{@code ENDED} owner stay with no tenant
+	 * yet, invites sent before S3 included; never one where someone answered "Not me" (LT-4).
 	 */
 	@Transactional
 	public TenancyView claim(String rawToken, AuthenticatedUser caller) {
@@ -256,12 +402,20 @@ public class TenancyService {
 		}
 		Tenancy tenancy = tenancies.lockById(invite.getTenancy().getId())
 			.orElseThrow(() -> ApiException.notFound("Invite"));
-		if (tenancy.getStatus() != TenancyStatus.PENDING_CONFIRMATION || tenancy.getTenant() != null) {
+		boolean openOwnerStay = CONFIRMED.contains(tenancy.getStatus()) && tenancy.getConfirmedAt() == null
+			&& tenancy.getInitiatedBy() == TenancyParty.LANDLORD;
+		if (tenancy.getStatus() != TenancyStatus.PENDING_CONFIRMATION && !openOwnerStay || tenancy.getTenant() != null
+			|| tenancy.getLinkRefusedBy() != null || tenancy.getLandlord().getId().equals(me.getId())) {
 			throw ApiException.conflict("invalid_transition", "This invite is no longer open.");
 		}
-		requireRole(me, Role.TENANT);
+		if (tenancy.getStatus() == TenancyStatus.PENDING_CONFIRMATION) {
+			requireRole(me, Role.TENANT);
+		}
 		tenancy.setTenant(me);
-		requireNoOverlap(tenancy, CONFIRMED);
+		if (tenancy.getStartDate() != null) {
+			requireNoOverlap(tenancy, CONFIRMED);
+		}
+		linkWaitingReviews(tenancy);
 		invite.setUsedAt(now());
 		invites.save(invite);
 		return view(tenancies.saveAndFlush(tenancy), me, caller);
@@ -270,11 +424,18 @@ public class TenancyService {
 	/**
 	 * {@code POST /tenancies/{id}/confirm}: the counterparty confirms → {@code ACTIVE}, or {@code ENDED} when the
 	 * request carries an end date (D-34). The initial rent becomes the first {@code CONFIRMED} rent record (D-25).
+	 * On a one-sided stay that already stands (an owner's add, LT-1, or a tenant's own record, D-142) the other party
+	 * backs it instead: "Yes, I rented it" or "Owner confirmed" (LT-8). That sets {@code confirmedAt} and keeps the
+	 * status, an undated stay's {@code ENDED} included (LT-12); a tenant who confirms gets the TENANT role, and the
+	 * owner's typed contact is cleared, its purpose done (LT-2).
 	 */
 	@Transactional
 	public TenancyView confirm(UUID publicId, AuthenticatedUser caller) {
 		User me = currentUser(caller);
 		Tenancy tenancy = writable(publicId, me, caller);
+		if (CONFIRMED.contains(tenancy.getStatus()) && tenancy.getConfirmedAt() == null) {
+			return back(tenancy, me, caller);
+		}
 		requirePending(tenancy, "confirmed");
 		requireCounterparty(tenancy, me);
 		requireEmailVerified(me);
@@ -289,17 +450,111 @@ public class TenancyService {
 			tenancy.setEndedAt(now);
 		}
 		Tenancy saved = tenancies.saveAndFlush(tenancy);
-		if (saved.getInitialRentInr() != null) {
-			RentRecord first = new RentRecord();
-			first.setTenancy(saved);
-			first.setEffectiveFrom(saved.getStartDate().withDayOfMonth(1));
-			first.setMonthlyRentInr(saved.getInitialRentInr());
-			first.setAddedBy(initiator(saved));
-			first.setStatus(RentRecordStatus.CONFIRMED);
-			rentRecords.save(first);
-		}
+		writeFirstRecord(saved, initiator(saved), RentRecordStatus.CONFIRMED);
 		notifier.confirmed(saved, initiator(saved));
 		return view(saved, me, caller);
+	}
+
+	/** The other party backs a one-sided stay that already stands (LT-1, LT-8); see {@link #confirm}. */
+	private TenancyView back(Tenancy tenancy, User me, AuthenticatedUser caller) {
+		requireCounterparty(tenancy, me);
+		requireEmailVerified(me);
+		TenancyParty side = sideOf(tenancy, me);
+		boolean newRole = side == TenancyParty.TENANT && me.getRoles().add(Role.TENANT);
+		approvals.require(me, roleOf(side));
+		if (tenancy.getStartDate() != null) {
+			requireNoOverlap(tenancy, CONFIRMED);
+			// Once both sides back it, a tenant's own record holds the whole home's dates too (D-23, D-142).
+			requireHomeFree(tenancy.getProperty(), tenancy.getId(), tenancy.getStartDate(), tenancy.getEndDate(), me);
+		}
+		tenancy.setConfirmedAt(now());
+		tenancy.setEvidenceLevel(EvidenceLevel.MUTUAL);
+		if (tenancy.getInitiatedBy() == TenancyParty.LANDLORD) {
+			clearContact(tenancy);
+		}
+		closeInvites(tenancy);
+		Tenancy saved = tenancies.saveAndFlush(tenancy);
+		// The starting rent the other side proposed is now confirmed by both (D-25).
+		rentRecords.findByTenancyIdOrderByEffectiveFromAsc(saved.getId()).stream()
+			.filter(r -> r.getStatus() == RentRecordStatus.PROPOSED && RentRecordService.starting(r)
+				&& !r.getAddedBy().getId().equals(me.getId()))
+			.findFirst()
+			.ifPresent(first -> {
+				first.setStatus(RentRecordStatus.CONFIRMED);
+				rentRecords.save(first);
+			});
+		if (newRole) {
+			users.saveAndFlush(me);
+		}
+		notifier.confirmed(saved, initiator(saved));
+		log.info("Tenancy {} confirmed by the other side", saved.getPublicId());
+		TenancyView view = view(saved, me, caller);
+		return newRole ? view.withAccessToken(tokens.issue(me.getPublicId(), me.getRoles())) : view;
+	}
+
+	/**
+	 * {@code POST /tenancies/{id}/not-me} (LT-4): the tenant an owner's add linked by its typed contact says it is not
+	 * them. Unlinked at once and never gated; {@code link_refused_by} freezes the contact and stops every later match
+	 * and invite claim on this stay. The owner's review of them on it loses its subject and waits again, unpublished;
+	 * their own reviews on it are withdrawn. The owner sees "Not linked yet", as for no match (§5).
+	 */
+	@Transactional
+	public TenancyView notMe(UUID publicId, AuthenticatedUser caller) {
+		User me = currentUser(caller);
+		Tenancy tenancy = writable(publicId, me, caller);
+		if (!canSayNotMe(tenancy, me)) {
+			throw ApiException.conflict("invalid_transition", "Only a stay an owner added for you, that you have not "
+				+ "confirmed, can be answered with \"Not me\".");
+		}
+		Instant now = now();
+		for (Review review : reviews.findByTenancyId(tenancy.getId())) {
+			if (review.getDirection() == ReviewDirection.LANDLORD_TO_TENANT) {
+				unlinkReview(review);
+			} else if (review.getAuthor().getId().equals(me.getId()) && review.getStatus() != ReviewStatus.WITHDRAWN) {
+				review.setStatus(ReviewStatus.WITHDRAWN);
+				review.setDeletedAt(now);
+				reviews.saveAndFlush(review);
+				ratings.reviewChanged(review);
+			}
+		}
+		tenancy.setTenant(null);
+		tenancy.setLinkRefusedBy(me);
+		closeInvites(tenancy);
+		tenancies.saveAndFlush(tenancy);
+		log.info("Tenancy {} unlinked: the linked account answered Not me", tenancy.getPublicId());
+		return view(tenancy, me, caller);
+	}
+
+	/** LT-4: a stay the owner started, linked to {@code me} by its contact, not confirmed by them and without the tick. */
+	private static boolean canSayNotMe(Tenancy tenancy, User me) {
+		return sideOf(tenancy, me) == TenancyParty.TENANT && tenancy.getInitiatedBy() == TenancyParty.LANDLORD
+			&& tenancy.getConfirmedAt() == null && CONFIRMED.contains(tenancy.getStatus())
+			&& VerificationState.of(tenancy.getVerificationStatus()) != VerificationState.VERIFIED;
+	}
+
+	/**
+	 * The owner's review of a tenant who is no longer linked (LT-4, LT-9) waits again with no subject: it leaves the
+	 * tenant's aggregate first, then loses its subject.
+	 */
+	private void unlinkReview(Review review) {
+		if (review.getStatus() == ReviewStatus.PUBLISHED) {
+			review.setStatus(ReviewStatus.AWAITING_REVEAL);
+			review.setPublishedAt(null);
+			reviews.saveAndFlush(review);
+			ratings.reviewChanged(review);
+		}
+		review.setSubjectUser(null);
+		reviews.saveAndFlush(review);
+	}
+
+	/** A newly linked tenant becomes the subject of the owner's review of them on this stay (LT-5). */
+	private void linkWaitingReviews(Tenancy tenancy) {
+		reviews.findByTenancyIdAndDirection(tenancy.getId(), ReviewDirection.LANDLORD_TO_TENANT)
+			.filter(review -> review.getSubjectUser() == null)
+			.ifPresent(review -> {
+				review.setSubjectUser(tenancy.getTenant());
+				reviews.save(review);
+			});
 	}
 
 	/**
@@ -315,15 +570,7 @@ public class TenancyService {
 		}
 		Tenancy saved = tenancies.saveAndFlush(tenancy);
 		// A rent the tenant did not share has no record: the home's rent history simply has no entry for it.
-		if (saved.getInitialRentInr() != null) {
-			RentRecord first = new RentRecord();
-			first.setTenancy(saved);
-			first.setEffectiveFrom(saved.getStartDate().withDayOfMonth(1));
-			first.setMonthlyRentInr(saved.getInitialRentInr());
-			first.setAddedBy(me);
-			first.setStatus(RentRecordStatus.PROPOSED);
-			rentRecords.save(first);
-		}
+		writeFirstRecord(saved, me, RentRecordStatus.PROPOSED);
 		notifier.recordedByTenant(saved, saved.getLandlord());
 		return view(saved, me, caller);
 	}
@@ -359,7 +606,8 @@ public class TenancyService {
 
 	/**
 	 * {@code POST /tenancies/{id}/end}: either party (or an admin) sets the last day of an {@code ACTIVE} tenancy;
-	 * not gated (D-91). The other party is told and can dispute it by reporting the tenancy (D-36).
+	 * not gated (D-91). The other party is told and can dispute it by reporting the tenancy (D-36). An undated stay
+	 * (LT-12) skips the {@code before_start} check: the end date must only not be in the future.
 	 */
 	@Transactional
 	public TenancyView end(UUID publicId, EndTenancyRequest request, AuthenticatedUser caller) {
@@ -372,7 +620,7 @@ public class TenancyService {
 		List<ApiProblem.FieldError> errors = new ArrayList<>();
 		if (endDate.isAfter(today())) {
 			errors.add(new ApiProblem.FieldError("endDate", "not_in_future", "The end date cannot be in the future."));
-		} else if (endDate.isBefore(tenancy.getStartDate())) {
+		} else if (tenancy.getStartDate() != null && endDate.isBefore(tenancy.getStartDate())) {
 			errors.add(new ApiProblem.FieldError("endDate", "before_start", "The end date is before the start date."));
 		} else {
 			rentRecords.findByTenancyIdOrderByEffectiveFromAsc(tenancy.getId()).stream()
@@ -408,6 +656,10 @@ public class TenancyService {
 	 * one (the starting rent) follows the new start month and rent. An edit of a tenancy with the team's tick (or a
 	 * rejection) puts it back to {@code UNVERIFIED}, so it returns to the admin queue (D-134); every changed field is
 	 * kept in the edit history for admins.
+	 * <p>An owner's add (S3): the dates may stay empty (LT-12), and an undated stay that has ended stays {@code ENDED};
+	 * a start date on it needs an end date too. {@code tenant} changes the private label and contact (LT-9): a changed
+	 * email or phone drops an unconfirmed link and matches again, and answers {@code 422 tenant_confirmed} once the
+	 * tenant confirmed or {@code 422 contact_frozen} once someone answered "Not me".
 	 */
 	@Transactional
 	public TenancyView update(UUID publicId, UpdateTenancyRequest request, AuthenticatedUser caller) {
@@ -415,14 +667,55 @@ public class TenancyService {
 		Tenancy tenancy = writable(publicId, me, caller);
 		TenancyParty side = requireCreator(tenancy, me);
 		boolean ownRecord = tenancy.getInitiatedBy() == TenancyParty.TENANT && !mutual(tenancy);
+		boolean ownerAdd = tenancy.getInitiatedBy() == TenancyParty.LANDLORD;
 		HomeRelation relation = side == TenancyParty.TENANT ? HomeRelation.RENT : HomeRelation.OWN;
 		if (request.relation() != null && request.relation() != relation) {
 			return switchToOwn(tenancy, side, ownRecord, me, caller);
 		}
-		requireDates(request.startDate(), request.endDate());
-		if (request.initialRentInr() == null && !ownRecord) {
-			throw ApiException.validation(List.of(new ApiProblem.FieldError("initialRentInr", "required",
-				"Enter the monthly rent.")));
+		LocalDate start = request.startDate();
+		LocalDate end = request.endDate();
+		List<ApiProblem.FieldError> errors = new ArrayList<>();
+		// An undated stay that has ended (LT-12) keeps ENDED; once dated, it needs its end date like any stay.
+		boolean endedUndated = tenancy.getStatus() == TenancyStatus.ENDED && tenancy.getStartDate() == null
+			&& tenancy.getEndDate() == null;
+		if (ownerAdd) {
+			ownerDates(start, end, !endedUndated, errors);
+		} else if (start == null) {
+			errors.add(new ApiProblem.FieldError("startDate", "required", "Enter the start date."));
+		} else {
+			requireDates(start, end);
+		}
+		if (request.initialRentInr() == null && !ownRecord && !ownerAdd) {
+			errors.add(new ApiProblem.FieldError("initialRentInr", "required", "Enter the monthly rent."));
+		}
+		TenantMatcher.Contact contact = null;
+		if (request.tenant() != null && ownerAdd) {
+			// A field left out keeps its value (the owner sees only the masked contact); a blank one clears it.
+			UpdateTenancyRequest.TenantContact typed = request.tenant();
+			contact = matcher.contact(typed.name() == null ? tenancy.getTenantName() : typed.name(),
+				typed.email() == null ? tenancy.getInviteEmail() : typed.email(), typed.phone(), "tenant.phone", errors);
+			if (typed.phone() == null) {
+				contact = new TenantMatcher.Contact(contact.name(), contact.email(), tenancy.getInvitePhoneHmac(),
+					tenancy.getInvitePhoneLast4());
+			}
+		}
+		if (!errors.isEmpty()) {
+			throw ApiException.validation(errors);
+		}
+		boolean contactChanged = contact != null && (!Objects.equals(contact.email(), tenancy.getInviteEmail())
+			|| !Objects.equals(contact.phoneHmac(), tenancy.getInvitePhoneHmac()));
+		if (contactChanged) {
+			if (tenancy.getConfirmedAt() != null) {
+				throw ApiException.rule("tenant_confirmed",
+					"The tenant confirmed this stay, so their email and phone can no longer be changed.");
+			}
+			if (tenancy.getLinkRefusedBy() != null) {
+				throw ApiException.rule("contact_frozen", "This stay's contact can no longer be changed. To add the "
+					+ "tenant with another email or phone, delete this stay and add a new one.");
+			}
+			if (matcher.isOwn(contact, me)) {
+				throw ApiException.rule("invite_self", "You cannot add yourself as the tenant.");
+			}
 		}
 		approvals.require(me, roleOf(side));
 
@@ -430,26 +723,41 @@ public class TenancyService {
 		RentRecord first = records.stream()
 			.filter(r -> r.getStatus() != RentRecordStatus.DISPUTED && RentRecordService.starting(r))
 			.findFirst().orElse(null);
-		requireRecordsFit(records, first, request.startDate(), request.endDate(), request.initialRentInr() != null);
+		requireRecordsFit(records, first, start, end, request.initialRentInr() != null);
 
 		EditHistory.Changes changes = new EditHistory.Changes()
-			.field("startDate", tenancy.getStartDate(), request.startDate())
-			.field("endDate", tenancy.getEndDate(), request.endDate())
+			.field("startDate", tenancy.getStartDate(), start)
+			.field("endDate", tenancy.getEndDate(), end)
 			.field("initialRentInr", tenancy.getInitialRentInr(), request.initialRentInr())
 			.field("depositInr", tenancy.getDepositInr(), request.depositInr());
+		if (contact != null) {
+			// Admins see the change, masked like the owner sees it; the contact itself stays out of the history.
+			changes.field("tenantName", tenancy.getTenantName(), contact.name())
+				.field("tenantEmail", maskEmail(tenancy.getInviteEmail()), maskEmail(contact.email()))
+				.field("tenantPhone", TenantMatcher.Contact.maskPhone(tenancy.getInvitePhoneLast4()),
+					TenantMatcher.Contact.maskPhone(contact.phoneLast4()));
+		}
 		if (changes.isEmpty()) {
 			return view(tenancy, me, caller);
 		}
-		tenancy.setStartDate(request.startDate());
-		tenancy.setEndDate(request.endDate());
+		tenancy.setStartDate(start);
+		tenancy.setEndDate(end);
 		tenancy.setInitialRentInr(request.initialRentInr());
 		tenancy.setDepositInr(request.depositInr());
-		if (tenancy.getTenant() != null) {
+		if (contact != null) {
+			tenancy.setTenantName(contact.name());
+		}
+		if (contactChanged) {
+			relink(tenancy, contact, me);
+		}
+		if (tenancy.getTenant() != null && start != null) {
 			requireNoOverlap(tenancy, HOLDS_DATES);
 		}
-		requireHomeFree(tenancy.getProperty(), tenancy.getId(), tenancy.getStartDate(), tenancy.getEndDate(), me);
+		if (start != null) {
+			requireHomeFree(tenancy.getProperty(), tenancy.getId(), start, end, me);
+		}
 		if (CONFIRMED.contains(tenancy.getStatus())) {
-			boolean ended = tenancy.getEndDate() != null;
+			boolean ended = end != null || start == null && endedUndated;
 			tenancy.setStatus(ended ? TenancyStatus.ENDED : TenancyStatus.ACTIVE);
 			tenancy.setEndedAt(ended ? Optional.ofNullable(tenancy.getEndedAt()).orElse(now()) : null);
 			syncFirstRecord(tenancy, first, me);
@@ -458,6 +766,32 @@ public class TenancyService {
 		history.edited(me, EditTarget.TENANCY, tenancy.getId(), tenancy.getPublicId(), wasVerified, changes);
 		log.info("Tenancy {} edited by its creator {}", tenancy.getPublicId(), me.getPublicId());
 		return view(tenancies.saveAndFlush(tenancy), me, caller);
+	}
+
+	/**
+	 * LT-9: a new email or phone on an owner's add drops the unconfirmed link and the open invites, then matches again
+	 * silently, or sends a new invite to a new email with no account.
+	 */
+	private void relink(Tenancy tenancy, TenantMatcher.Contact contact, User owner) {
+		boolean emailChanged = !Objects.equals(contact.email(), tenancy.getInviteEmail());
+		setContact(tenancy, new TenantMatcher.Contact(tenancy.getTenantName(), contact.email(), contact.phoneHmac(),
+			contact.phoneLast4()));
+		closeInvites(tenancy);
+		if (tenancy.getTenant() != null) {
+			reviews.findByTenancyId(tenancy.getId()).forEach(review -> {
+				if (review.getDirection() == ReviewDirection.LANDLORD_TO_TENANT) {
+					unlinkReview(review);
+				}
+			});
+			tenancy.setTenant(null);
+		}
+		matcher.match(contact, owner).filter(user -> !holdsOverlap(tenancy, user)).ifPresent(tenancy::setTenant);
+		if (tenancy.getTenant() != null) {
+			linkWaitingReviews(tenancy);
+			notifier.addedYou(tenancy, tenancy.getTenant());
+		} else if (emailChanged && tenancy.getInviteEmail() != null) {
+			sendInvite(tenancy);
+		}
 	}
 
 	/**
@@ -566,7 +900,8 @@ public class TenancyService {
 		closeInvites(tenancy);
 		tenancies.saveAndFlush(tenancy);
 		history.deleted(me, EditTarget.TENANCY, tenancy.getId(), tenancy.getPublicId(), wasVerified, "tenancy",
-			tenancy.getStartDate() + " to " + (tenancy.getEndDate() == null ? "now" : tenancy.getEndDate())
+			(tenancy.getStartDate() == null ? "Dates not given"
+				: tenancy.getStartDate() + " to " + (tenancy.getEndDate() == null ? "now" : tenancy.getEndDate()))
 				+ (tenancy.getInitialRentInr() == null ? "" : ", rent " + tenancy.getInitialRentInr()));
 		log.info("Tenancy {} deleted by its creator {}", tenancy.getPublicId(), me.getPublicId());
 	}
@@ -606,8 +941,16 @@ public class TenancyService {
 	 */
 	private void requireRecordsFit(List<RentRecord> records, RentRecord first, LocalDate start, LocalDate end,
 		boolean startingRent) {
-		LocalDate startMonth = start.withDayOfMonth(1);
 		List<ApiProblem.FieldError> errors = new ArrayList<>();
+		if (start == null) {
+			// An undated stay keeps no rent record but the starting one, which goes with the date (LT-12).
+			if (records.stream().anyMatch(r -> r != first && r.getStatus() != RentRecordStatus.DISPUTED)) {
+				throw ApiException.validation(List.of(new ApiProblem.FieldError("startDate", "required",
+					"This stay has rent changes, so it needs its move-in date.")));
+			}
+			return;
+		}
+		LocalDate startMonth = start.withDayOfMonth(1);
 		for (RentRecord record : records) {
 			if (record == first || record.getStatus() == RentRecordStatus.DISPUTED) {
 				continue;
@@ -633,10 +976,13 @@ public class TenancyService {
 		}
 	}
 
-	/** The starting rent record follows the tenancy's start month and rent; a rent left out has none (D-142). */
+	/**
+	 * The starting rent record follows the tenancy's start month and rent; a rent left out has none (D-142), nor has an
+	 * undated stay, whose rent stays on {@code initial_rent_inr} until a move-in month is set (LT-12).
+	 */
 	private void syncFirstRecord(Tenancy tenancy, RentRecord first, User me) {
 		Long rent = tenancy.getInitialRentInr();
-		if (rent == null) {
+		if (rent == null || tenancy.getStartDate() == null) {
 			if (first != null) {
 				history.deleted(me, EditTarget.TENANCY, tenancy.getId(), tenancy.getPublicId(),
 					VerificationState.of(tenancy.getVerificationStatus()) == VerificationState.VERIFIED,
@@ -860,18 +1206,27 @@ public class TenancyService {
 		boolean pending = t.getStatus() == TenancyStatus.PENDING_CONFIRMATION;
 		boolean counterparty = side != null && side != t.getInitiatedBy();
 		boolean creator = side != null && side == t.getInitiatedBy() && EDITABLE.contains(t.getStatus());
+		boolean confirmed = CONFIRMED.contains(t.getStatus());
+		// A one-sided stay that already stands: the other party may back it (LT-1, LT-8).
+		boolean backable = confirmed && counterparty && t.getConfirmedAt() == null;
 		TenancyActions actions = side == null && !admin ? TenancyActions.NONE : new TenancyActions(
-			pending && counterparty,
+			pending && counterparty || backable,
 			pending && counterparty,
 			pending && side == t.getInitiatedBy(),
 			t.getStatus() == TenancyStatus.ACTIVE,
-			side != null && CONFIRMED.contains(t.getStatus()),
+			// Rent changes need a move-in month to count from (LT-12).
+			side != null && confirmed && t.getStartDate() != null,
 			creator,
-			creator && t.getConfirmedAt() == null);
+			creator && t.getConfirmedAt() == null,
+			canSayNotMe(t, me));
+		// The owner of an add learns who matched only once that tenant confirms (LT-3).
 		boolean tenantHidden = side == TenancyParty.LANDLORD && !admin && t.getInitiatedBy() == TenancyParty.LANDLORD
-			&& !CONFIRMED.contains(t.getStatus());
+			&& t.getConfirmedAt() == null;
+		boolean ownerAdd = t.getInitiatedBy() == TenancyParty.LANDLORD;
+		TenancyView.LinkState linkState = !ownerAdd ? TenancyView.LinkState.NONE
+			: t.getConfirmedAt() != null ? TenancyView.LinkState.CONFIRMED : TenancyView.LinkState.WAITING;
+		boolean seesContact = admin || side == TenancyParty.LANDLORD;
 		Property p = t.getProperty();
-		boolean confirmed = CONFIRMED.contains(t.getStatus());
 		// The latest confirmed rent in effect today, and the date it applies from.
 		Optional<RentRecord> inEffect = confirmed
 			? rentRecords.findByTenancyIdOrderByEffectiveFromAsc(t.getId()).stream()
@@ -880,7 +1235,8 @@ public class TenancyService {
 			: Optional.empty();
 		Long currentRent = confirmed ? inEffect.map(RentRecord::getMonthlyRentInr).orElse(t.getInitialRentInr()) : null;
 		// Rent records start on the first of a month; the rent never applies before the tenancy starts.
-		LocalDate currentRentFrom = currentRent != null
+		// An undated stay's rent has no "from" month (LT-12).
+		LocalDate currentRentFrom = currentRent != null && t.getStartDate() != null
 			? inEffect.map(RentRecord::getEffectiveFrom).filter(from -> from.isAfter(t.getStartDate()))
 			.orElse(t.getStartDate())
 			: null;
@@ -892,6 +1248,10 @@ public class TenancyService {
 			party(t.getLandlord()),
 			t.getTenant() == null || tenantHidden ? null : party(t.getTenant()),
 			admin ? t.getInviteEmail() : side == TenancyParty.LANDLORD ? maskEmail(t.getInviteEmail()) : null,
+			seesContact ? TenantMatcher.Contact.maskPhone(t.getInvitePhoneLast4()) : null,
+			// The linked tenant sees the name they were added under, so they recognise the stay (§5).
+			seesContact || side == TenancyParty.TENANT ? t.getTenantName() : null,
+			linkState,
 			t.getStartDate(),
 			t.getEndDate(),
 			t.getInitialRentInr(),
