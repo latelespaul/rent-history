@@ -1,8 +1,5 @@
 # Doorway Living: one site per environment. Caddy gets and renews the certificates itself
-# (ports 80 and 443 must reach this VM). Hosts and ACME email come from deploy/.env.
-{
-	email {$ACME_EMAIL:}
-}
+# (ports 80 and 443 must reach this VM). Host names come from deploy/.env.
 
 {$LIVE_HOST} {
 	encode zstd gzip

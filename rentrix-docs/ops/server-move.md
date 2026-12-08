@@ -57,7 +57,7 @@ On the **new VM**, create the config:
 
 ```bash
 cd /opt/doorway/deploy
-cp .env.example .env     # set LIVE_HOST, DEV_HOST, ACME_EMAIL, STATE_DIR=/srv/doorway, LIVE_TAG, DEV_TAG
+cp .env.example .env     # set LIVE_HOST, DEV_HOST, STATE_DIR=/srv/doorway, LIVE_TAG, DEV_TAG
 scp old-vm:<path-to>/api-prod.env env/api-live.env      # (adjust) LIVE's api.env
 scp old-vm:<path-to>/api.env      env/api-dev.env       # (adjust) DEV's api.env
 chmod 600 .env env/*.env
