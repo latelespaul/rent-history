@@ -246,6 +246,7 @@ class TenantReviewVisibilityTest {
 		User tenant = data.approved("Tara Tenant", Role.TENANT);
 		Tenancy tenancy = data.tenancy(home(owner), tenant, TODAY.minusYears(1), null, TenancyStatus.ACTIVE);
 		tenancy.setInitiatedBy(TenancyParty.TENANT); // the tenant's own record, never confirmed (D-142)
+		tenancy.setConfirmedAt(null);
 		tenancies.save(tenancy);
 		mvc.perform(post("/tenancies/" + tenancy.getPublicId() + "/review-form")
 				.header("Authorization", support.bearer(owner))

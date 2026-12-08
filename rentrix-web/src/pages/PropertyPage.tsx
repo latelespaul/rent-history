@@ -264,7 +264,7 @@ function PropertyActions({ property }: { property: PropertyDetail }) {
           <Button asChild size="sm">
             <Link to={`/tenancies/new?property=${property.id}`}>
               <TenancyIcon />
-              Invite a tenant
+              Add a tenant
             </Link>
           </Button>
         )}

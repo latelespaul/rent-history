@@ -37,4 +37,13 @@ public interface IdentityVerificationRepository extends JpaRepository<IdentityVe
 	long countVerifiedOnOtherAccountsIn(@Param("methods") Collection<IdentityMethod> methods,
 		@Param("hmac") String hmac, @Param("user") User user, @Param("deleted") UserStatus deleted);
 	
+	/**
+	 * The accounts, deleted ones aside, with a phone verified by any of {@code methods} whose HMAC is {@code hmac}: the
+	 * silent tenant match of an owner's add (landlord-adds-tenant LT-3). Index {@code (method, value_hmac)}.
+	 */
+	@Query("select distinct v.user from IdentityVerification v where v.method in :methods and v.valueHmac = :hmac"
+		+ " and v.status = com.rentrix.rentrixserver.identity.IdentityStatus.VERIFIED and v.user.status <> :deleted")
+	List<User> findUsersWithVerifiedValue(@Param("methods") Collection<IdentityMethod> methods,
+		@Param("hmac") String hmac, @Param("deleted") UserStatus deleted);
+	
 }

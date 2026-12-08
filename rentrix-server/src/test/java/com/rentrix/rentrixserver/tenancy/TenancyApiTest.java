@@ -239,9 +239,11 @@ class TenancyApiTest {
 		create(landlord, request(property, landlord.getEmail(), TODAY.minusMonths(2), null, 20_000))
 			.andExpect(status().isUnprocessableContent())
 			.andExpect(jsonPath("$.code").value("invite_self"));
+		// The owner names nobody and still adds the stay (landlord-adds-tenant LT-1, LT-2).
 		create(landlord, request(property, null, TODAY.minusMonths(2), null, 20_000))
-			.andExpect(status().isUnprocessableContent())
-			.andExpect(jsonPath("$.errors[0].code").value("required"));
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.linkState").value("WAITING"));
 	}
 
 	// ------------------------------------------- no verification gate (D-163)
@@ -532,9 +534,11 @@ class TenancyApiTest {
 		claim(invitee, token).andExpect(status().isNotFound());
 		// The invitee has no verified method yet and confirms anyway (D-163).
 		act(invitee, id, "confirm").andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+		// Confirmed: the owner sees the tenant, and the typed email is gone, its purpose done (LT-2).
 		mvc.perform(get("/tenancies/" + id).header("Authorization", support.bearer(landlord)))
 			.andExpect(jsonPath("$.tenant.id").value(invitee.getPublicId().toString()))
-			.andExpect(jsonPath("$.inviteEmail").value("n***@e***.test"));
+			.andExpect(jsonPath("$.linkState").value("CONFIRMED"))
+			.andExpect(jsonPath("$.inviteEmail").doesNotExist());
 	}
 
 	@Test
@@ -551,7 +555,8 @@ class TenancyApiTest {
 		assertThat(knownView.keySet()).isEqualTo(absentView.keySet());
 		for (java.util.Map<String, Object> view : java.util.List.of(knownView, absentView)) {
 			assertThat(view.get("tenant")).isNull();
-			assertThat(view.get("status")).isEqualTo("PENDING_CONFIRMATION");
+			assertThat(view.get("status")).isEqualTo("ACTIVE");
+			assertThat(view.get("linkState")).isEqualTo("WAITING");
 			assertThat((String) view.get("inviteEmail")).matches("[a-z0-9]\\*\\*\\*@e\\*\\*\\*\\.test");
 		}
 		String id = (String) knownView.get("id");
@@ -564,7 +569,7 @@ class TenancyApiTest {
 		assertThat(items).allSatisfy(item -> assertThat(item.get("tenant")).isNull());
 
 		// The linked account sees the request on its own side and confirms it; only then is it named.
-		assertThat(mail.last(tenant.getEmail()).subject()).startsWith("Confirm your tenancy");
+		assertThat(mail.last(tenant.getEmail()).subject()).startsWith("Is this you?");
 		mvc.perform(get("/me/tenancies?role=TENANT").header("Authorization", support.bearer(tenant)))
 			.andExpect(jsonPath("$.items[0].id").value(id))
 			.andExpect(jsonPath("$.items[0].inviteEmail").doesNotExist())
@@ -579,28 +584,34 @@ class TenancyApiTest {
 	}
 
 	@Test
-	void overlappingPendingRequestsDoNotBlockEachOtherUntilOneIsConfirmed() throws Exception {
+	void anOwnersDatedAddHoldsTheWholeHomeAtOnce() throws Exception {
 		User landlord = data.approved("Resending Landlord", Role.LANDLORD);
 		User tenant = data.approved("Resent Tenant", Role.TENANT);
 		Property property = home(landlord);
 		String first = createdId(landlord, request(property, tenant.getEmail(), TODAY.minusMonths(3), null, 20_000));
-		String second = createdId(landlord, request(property, tenant.getEmail(), TODAY.minusMonths(2), null, 21_000));
-		act(tenant, second, "confirm").andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
-		act(tenant, first, "confirm").andExpect(status().isConflict())
-			.andExpect(jsonPath("$.code").value("tenancy_overlap"));
-		act(tenant, first, "decline").andExpect(status().isOk());
+		// The stay stands at once (LT-1), so a second one on the same dates clashes with it (D-23).
+		create(landlord, request(property, tenant.getEmail(), TODAY.minusMonths(2), null, 21_000))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.code").value("tenancy_overlap"))
+			.andExpect(jsonPath("$.conflict.tenancyId").value(first));
+		act(tenant, first, "confirm").andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
 	}
 
 	@Test
-	void anAccountWithoutTheTenantRoleIsOnlyInvited() throws Exception {
+	void anAccountWithoutTheTenantRoleIsLinkedAndGetsTheRoleWhenItConfirms() throws Exception {
 		User landlord = data.approved("Inviting Landlord Two", Role.LANDLORD);
 		User otherLandlord = data.approved("Landlord Only", Role.LANDLORD);
 		String id = createdId(landlord,
 			request(home(landlord), otherLandlord.getEmail(), TODAY.minusMonths(2), null, 22_000));
 		mvc.perform(get("/tenancies/" + id).header("Authorization", support.bearer(otherLandlord)))
-			.andExpect(status().isNotFound());
-		assertThat(INVITE_TOKEN.matcher(mail.last(otherLandlord.getEmail()).body()).find()).isTrue();
-		assertThat(tenancies.findByPublicId(UUID.fromString(id)).orElseThrow().getTenant()).isNull();
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.myRole").value("TENANT"))
+			.andExpect(jsonPath("$.actions.confirm").value(true))
+			.andExpect(jsonPath("$.actions.notMe").value(true));
+		// "Yes, I rented it" adds the TENANT role and a fresh access token (landlord-adds-tenant §4.1).
+		act(otherLandlord, id, "confirm").andExpect(status().isOk())
+			.andExpect(jsonPath("$.accessToken").exists())
+			.andExpect(jsonPath("$.linkState").value("CONFIRMED"));
 	}
 
 	private ResultActions claim(User caller, String token) throws Exception {

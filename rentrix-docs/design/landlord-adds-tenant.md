@@ -1,6 +1,6 @@
 # Landlord adds tenant (design note)
 
-Status: **design; slices S1 and S2 built** (S1 2026-11-26, SYSTEM_DESIGN D-170; S2 2026-11-27, D-175). Date: 2026-11-24. Captain's asks: 2026-11-24 19:30 IST, and the addendum of the same day (OPEN 47 / 53).
+Status: **design; slices S1, S2 and S3 built** (S1 2026-11-26, SYSTEM_DESIGN D-170; S2 2026-11-27, D-175; S3 2026-12-08, D-176, migrations V25 and V26). Date: 2026-11-24. Captain's asks: 2026-11-24 19:30 IST, and the addendum of the same day (OPEN 47 / 53).
 Build waits for the stabilisation pass (OPEN 46). Then it ships as the small PRs of §9, each through no-mistakes, DEV first; master releases to LIVE.
 
 This note is written for a developer who joins the codebase today. It maps the captain's model onto the code that exists (§2), lists only the smallest changes that close each gap (§3), decides each scenario (§4–§7), and orders the work into PRs that ship one at a time (§9). It extends SYSTEM_DESIGN §5.4, §6, §7 and §10 and the review form note [`review-form.md`](review-form.md). Rules there stay unless a line below says otherwise.
