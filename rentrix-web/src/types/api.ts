@@ -56,8 +56,9 @@ export interface ProblemDetails {
   /** The steps still to do on `422 verification_incomplete` (e.g. `["profile", "method"]`). */
   missing?: string[]
   /**
-   * On `409 tenancy_overlap` only: the tenancy already on the home, as months (`to` absent while
-   * it is current); `tenancyId` only for that home's landlord.
+   * On `409 tenancy_overlap`: the tenancy already on the home, as months (`to` absent while it is
+   * current); `tenancyId` only for that home's landlord. On `409 tenancy_exists` (LT-8): the
+   * tenant's own record to confirm instead, with no `from` when it is undated.
    */
   conflict?: { from: string; to?: string; status: TenancyStatus; tenancyId?: string }
 }
@@ -355,7 +356,8 @@ export interface ReviewTask {
   property: { id: string; buildingName: string | null; locality: string; city: CityRef }
   /** `id` is null for a tenancy with no linked tenant yet ("Your tenant"). */
   counterparty?: { id: string | null; shortName: string }
-  period: { from: string; to?: string }
+  /** Absent for an undated stay ("Dates not given", LT-12). */
+  period?: { from: string; to?: string }
   otherSideWaiting: boolean
 }
 
@@ -583,7 +585,16 @@ export interface TenancyActions {
   edit?: boolean
   /** The caller added it and may delete it (the other side has not confirmed it). */
   delete?: boolean
+  /** The tenant an owner's add linked may answer "Not me" (LT-4). */
+  notMe?: boolean
 }
+
+/**
+ * How far the tenant of an owner's add stands behind it: the owner sees only `WAITING` ("Not
+ * linked yet", whether or not an account matched) or `CONFIRMED` ("Tenant confirmed"). `NONE` on
+ * a stay the tenant started.
+ */
+export type LinkState = "NONE" | "WAITING" | "CONFIRMED"
 
 /** `GET /tenancies/{id}` and the `/me/tenancies` items (§12.2). Dates and deposit are private. */
 export interface Tenancy {
@@ -602,7 +613,13 @@ export interface Tenancy {
   tenant: PartyRef | null
   /** Masked for the landlord (`p***@g***.com`). */
   inviteEmail: string | null
-  startDate: string
+  /** The phone the owner typed, masked (`+91 XXXXXX3210`); owner and admins only. */
+  invitePhone?: string | null
+  /** The owner's private name for the tenant; the linked tenant sees it too ("as you were named"). */
+  tenantLabel?: string | null
+  linkState?: LinkState
+  /** Null on an undated stay: "Dates not given" (LT-12). */
+  startDate: string | null
   endDate: string | null
   /** Null when the tenant did not share the rent ("Add your home"); shown "Rent not shared". */
   initialRentInr: number | null
@@ -636,11 +653,14 @@ export interface Tenancy {
  * removes the tenancy.
  */
 export interface TenancyUpdate {
-  startDate: string
+  /** Null only on an owner's add (LT-12). */
+  startDate: string | null
   endDate: string | null
   initialRentInr: number | null
   depositInr: number | null
   relation?: "RENT" | "OWN"
+  /** The owner's private label and contact for the tenant they added (LT-9); left out, they stay. */
+  tenant?: { name?: string; email?: string; phone?: string }
 }
 
 /** `POST /me/change-requests` (D-156): the creator asks the team to change their own item. */
@@ -650,13 +670,20 @@ export interface ChangeRequestInput {
   note: string
 }
 
-/** `POST /tenancies` (§12.2): the landlord gives `counterpartyEmail`; a tenant does not. */
+/**
+ * `POST /tenancies` (§12.2). The owner's "Add a tenant": every field optional (S3), the contact
+ * private. A tenant names nobody and gives the start date and rent.
+ */
 export interface TenancyInput {
   propertyId: string
   counterpartyEmail?: string
-  startDate: string
+  counterpartyPhone?: string
+  counterpartyName?: string
+  /** "They still live here"; false on an undated add makes it ENDED with no end date. */
+  livesThere?: boolean
+  startDate?: string
   endDate?: string
-  initialRentInr: number
+  initialRentInr?: number
   depositInr?: number
 }
 
