@@ -1,0 +1,108 @@
+# =============================================================================
+# Doorway Living production stack on ONE VM (amd64 or arm64): DEV + LIVE API, both web
+# builds and Caddy (automatic HTTPS). Runbook: rentrix-docs/ops/server-move.md
+#   cd deploy
+#   cp .env.example .env
+#   cp env/api-live.env.example env/api-live.env
+#   cp env/api-dev.env.example env/api-dev.env
+#   (edit all three; real values only on the server, never in git)
+#   docker compose -f compose.prod.yml up -d --wait
+# Images come from GHCR (multi-arch, built by .github/workflows/release.yml). DEV and LIVE
+# are pinned to separate tags so a DEV deploy never touches LIVE (promote = set LIVE_TAG).
+# Data is bind-mounted under ${STATE_DIR} (owned by uid 10001, the image user) so a move is
+# "copy the state dir + env files".
+# =============================================================================
+name: doorway
+
+x-api: &api
+  restart: unless-stopped
+  # Matches the old `java -Xmx768m`; the limit leaves room for metaspace and thread stacks.
+  mem_limit: 1152m
+  stop_grace_period: 30s
+  healthcheck:
+    test: ["CMD-SHELL", 'curl -fsS "http://127.0.0.1:8080/api/v1/actuator/health/readiness" > /dev/null']
+    interval: 15s
+    timeout: 5s
+    start_period: 90s
+    retries: 5
+  logging: &logging
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-web: &web
+  restart: unless-stopped
+  mem_limit: 64m
+  # Empty API_BASE_URL: the browser calls /api/v1 on its own origin, which Caddy proxies.
+  environment:
+    API_BASE_URL: ""
+  logging: *logging
+
+services:
+  api-live:
+    <<: *api
+    image: ghcr.io/latelespaul/rent-history-api:${LIVE_TAG:?set LIVE_TAG in deploy/.env}
+    env_file: ./env/api-live.env
+    environment:
+      # These win over the env file, so an old api.env (PORT=8090, DB_URL=...) cannot break the box.
+      PORT: "8080"
+      JAVA_TOOL_OPTIONS: -Xmx768m
+      SPRING_PROFILES_ACTIVE: prod
+      DB_URL: jdbc:sqlite:/app/data/rentrix.db
+    volumes:
+      - ${STATE_DIR:-./state}/live/data:/app/data
+      - ${STATE_DIR:-./state}/live/backups:/app/backups
+
+  api-dev:
+    <<: *api
+    image: ghcr.io/latelespaul/rent-history-api:${DEV_TAG:?set DEV_TAG in deploy/.env}
+    env_file: ./env/api-dev.env
+    environment:
+      PORT: "8080"
+      JAVA_TOOL_OPTIONS: -Xmx768m
+      SPRING_PROFILES_ACTIVE: prod
+      DB_URL: jdbc:sqlite:/app/data/rentrix.db
+    volumes:
+      # DEV data is wiped on every DEV deploy (runbook "DEV deploy"); LIVE data never is.
+      - ${STATE_DIR:-./state}/dev/data:/app/data
+      - ${STATE_DIR:-./state}/dev/backups:/app/backups
+
+  web-live:
+    <<: *web
+    image: ghcr.io/latelespaul/rent-history-web:${LIVE_TAG}
+
+  web-dev:
+    <<: *web
+    image: ghcr.io/latelespaul/rent-history-web:${DEV_TAG}
+
+  caddy:
+    image: caddy:2.8.4-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      LIVE_HOST: ${LIVE_HOST:?set LIVE_HOST in deploy/.env}
+      DEV_HOST: ${DEV_HOST:?set DEV_HOST in deploy/.env}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and ACME account: keep it, or Let's Encrypt rate limits bite on a rebuild.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api-live: { condition: service_healthy }
+      api-dev: { condition: service_healthy }
+      web-live: { condition: service_healthy }
+      web-dev: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:2019/config/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *logging
+
+volumes:
+  caddy-data:
+  caddy-config:

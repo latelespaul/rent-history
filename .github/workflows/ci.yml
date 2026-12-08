@@ -114,6 +114,64 @@ jobs:
           JWT_SECRET: ci-only-jwt-secret-not-for-production-0123456789
         run: docker compose down -v
 
+  prod-compose-smoke:
+    name: Production Compose Smoke (amd64)
+    runs-on: ubuntu-latest
+
+    env:
+      COMPOSE_FILES: -f compose.prod.yml -f compose.prod.build.yml
+      LIVE_TAG: ci
+      DEV_TAG: ci
+      LIVE_HOST: live.localhost
+      DEV_HOST: dev.localhost
+      HTTP_PORT: "80"
+      HTTPS_PORT: "443"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Dummy env files (examples only, no secrets)
+        working-directory: deploy
+        run: |
+          set -eu
+          cp env/api-live.env.example env/api-live.env
+          cp env/api-dev.env.example env/api-dev.env
+          mkdir -p "$RUNNER_TEMP/state/live/data" "$RUNNER_TEMP/state/live/backups" "$RUNNER_TEMP/state/dev/data" "$RUNNER_TEMP/state/dev/backups"
+          sudo chown -R 10001:10001 "$RUNNER_TEMP/state"
+          echo "STATE_DIR=$RUNNER_TEMP/state" >> "$GITHUB_ENV"
+
+      - name: Validate and build
+        working-directory: deploy
+        run: |
+          docker compose $COMPOSE_FILES config -q
+          docker compose $COMPOSE_FILES build
+
+      - name: Start stack
+        working-directory: deploy
+        run: docker compose $COMPOSE_FILES up -d --wait --wait-timeout 240
+
+      - name: Smoke test (Caddy, internal TLS for *.localhost)
+        run: |
+          set -eu
+          for host in live.localhost dev.localhost; do
+            code=$(curl -ks --resolve "$host:443:127.0.0.1" -o /dev/null -w '%{http_code}' "https://$host/api/v1/actuator/health/readiness")
+            echo "$host API readiness: $code"
+            test "$code" = 200
+            curl -fks --resolve "$host:443:127.0.0.1" "https://$host/" | grep -q '<div id="root">'
+            curl -fks --resolve "$host:443:127.0.0.1" "https://$host/some/client/route" | grep -q '<div id="root">'
+          done
+
+      - name: Logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose $COMPOSE_FILES logs --no-color
+
+      - name: Stop stack
+        if: always()
+        working-directory: deploy
+        run: docker compose $COMPOSE_FILES down -v
+
   render-compat:
     name: Render Compat (legacy build + env)
     runs-on: ubuntu-latest

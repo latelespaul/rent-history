@@ -1,0 +1,12 @@
+# Builds the images from this checkout instead of pulling them from GHCR (CI smoke, local tests):
+#   docker compose -f compose.prod.yml -f compose.prod.build.yml build
+# With LIVE_TAG=DEV_TAG=ci the tags resolve to local images.
+services:
+  api-live:
+    build: { context: ../rentrix-server }
+  api-dev:
+    image: ghcr.io/latelespaul/rent-history-api:${LIVE_TAG}
+  web-live:
+    build: { context: ../rentrix-web }
+  web-dev:
+    image: ghcr.io/latelespaul/rent-history-web:${LIVE_TAG}
