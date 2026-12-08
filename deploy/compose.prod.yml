@@ -85,6 +85,7 @@ services:
     environment:
       LIVE_HOST: ${LIVE_HOST:?set LIVE_HOST in deploy/.env}
       DEV_HOST: ${DEV_HOST:?set DEV_HOST in deploy/.env}
+      ADMIN_HOST: ${ADMIN_HOST:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # Certificates and ACME account: keep it, or Let's Encrypt rate limits bite on a rebuild.

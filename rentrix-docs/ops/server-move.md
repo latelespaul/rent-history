@@ -57,7 +57,7 @@ On the **new VM**, create the config:
 
 ```bash
 cd /opt/doorway/deploy
-cp .env.example .env     # set LIVE_HOST, DEV_HOST, STATE_DIR=/srv/doorway, LIVE_TAG, DEV_TAG
+cp .env.example .env     # set LIVE_HOST, ADMIN_HOST, DEV_HOST, STATE_DIR=/srv/doorway, LIVE_TAG, DEV_TAG
 scp old-vm:<path-to>/api-prod.env env/api-live.env      # (adjust) LIVE's api.env
 scp old-vm:<path-to>/api.env      env/api-dev.env       # (adjust) DEV's api.env
 chmod 600 .env env/*.env
@@ -68,6 +68,12 @@ Compare each copied env file with `env/*.env.example` (same variable names). Set
 
 Pick tags: `LIVE_TAG` = the sha currently running on the old LIVE (the `BUILD` file in the tarball, or `build-<sha>` release),
 `DEV_TAG` = `dev-latest`. Check the image exists and pulls: `docker compose -f compose.prod.yml pull`.
+Images exist only for shas built after the `images` job was added to `release.yml` (a manual "Run workflow" uses the
+workflow file of the chosen ref, so it cannot build an older sha). If the old LIVE sha has none, set `LIVE_TAG` to the first
+master sha that has images. Flyway then migrates the copied DB forward on first start, so a rollback to the old server
+(step 5) must use the old VM's own DB, not a copy of the migrated one.
+
+`ADMIN_HOST` must match `ADMIN_HOSTS` in `env/api-live.env` (empty in both = no admin console).
 
 On the **old VM**, make a consistent copy of each SQLite DB. For the real cutover, stop writes first (LIVE only):
 
@@ -121,12 +127,15 @@ Caddy cannot get certificates until DNS points at the VM; that is expected in th
 ## 4. Cutover (DNS)
 
 1. Lower the TTL of the A records to 300 s a day ahead.
-2. Stop the old LIVE: `systemctl --user stop doorway-api-prod`. Re-do the copy of step 2 for LIVE (final `.backup`, media, backups), `chown`, then
-   `docker compose -f compose.prod.yml restart api-live`.
-3. Switch DNS: A record `doorwayliving.in` to the new VM's public IPv4, and the DEV host. For an sslip.io DEV host the name embeds the IP
+2. Stop the old LIVE: `systemctl --user stop doorway-api-prod`, and the new LIVE so nothing holds the rehearsal DB open:
+   `docker compose -f compose.prod.yml stop api-live`. Then `sudo rm -f /srv/doorway/live/data/rentrix.db-*` (stale journal/WAL files,
+   `live/` only), re-do the copy of step 2 for LIVE (final `.backup`, media, backups), `chown`, `PRAGMA integrity_check` (ok), then
+   `docker compose -f compose.prod.yml up -d --wait api-live`.
+3. Switch DNS: A records `doorwayliving.in`, `www.doorwayliving.in` and the admin host (`ADMIN_HOST`, for example
+   `admin.doorwayliving.in`) to the new VM's public IPv4, and the DEV host. For an sslip.io DEV host the name embeds the IP
    (`dev.<new-ip-dashed>.sslip.io`), so there is nothing to switch: set `DEV_HOST` in `.env` and the `*_ORIGINS`/`*_URL` values in
    `env/api-dev.env` to the new name, then `docker compose -f compose.prod.yml up -d`.
-4. Watch Caddy obtain the certificates: `docker compose -f compose.prod.yml logs -f caddy` ("certificate obtained successfully").
+4. Watch Caddy obtain the certificates (one per host): `docker compose -f compose.prod.yml logs -f caddy` ("certificate obtained successfully").
 5. Verify from outside: `curl -fsS https://doorwayliving.in/api/v1/actuator/health/readiness`, open the site, sign in, load a property page.
 6. Keep the old VM stopped but intact for a week.
 
@@ -135,7 +144,7 @@ Caddy cannot get certificates until DNS points at the VM; that is expected in th
 Possible any time while the old VM and its data are intact (before 2026-12-15):
 
 1. Stop LIVE on the new VM so it stops taking writes: `docker compose -f compose.prod.yml stop api-live`.
-2. If the new LIVE took writes you want to keep, copy its DB back: `sqlite3 /srv/doorway/live/data/rentrix.db ".backup '/tmp/rentrix-back.db'"`,
+2. If the new LIVE took writes you want to keep (only when it runs the old LIVE's sha, so no migration ran), copy its DB back: `sqlite3 /srv/doorway/live/data/rentrix.db ".backup '/tmp/rentrix-back.db'"`,
    then copy it over the old LIVE DB file (after saving the old one) and `chown` it to the old service user.
 3. Start the old services: `systemctl --user start doorway-api-prod doorway-api`.
 4. Point the A records back at the old VM's IP (TTL 300 s makes this quick). The old Caddy keeps its certificates.

@@ -1,7 +1,8 @@
 # Doorway Living: one site per environment. Caddy gets and renews the certificates itself
 # (ports 80 and 443 must reach this VM). Host names come from deploy/.env.
+# ADMIN_HOST (the admin console, same web + API as LIVE) is optional: empty = not served.
 
-{$LIVE_HOST} {
+{$LIVE_HOST} {$ADMIN_HOST} {
 	encode zstd gzip
 	handle /api/* {
 		reverse_proxy api-live:8080
@@ -9,6 +10,10 @@
 	handle {
 		reverse_proxy web-live:8080
 	}
+}
+
+www.{$LIVE_HOST} {
+	redir https://{$LIVE_HOST}{uri} permanent
 }
 
 {$DEV_HOST} {
