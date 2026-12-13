@@ -460,7 +460,9 @@ class OwnerAddsTenantApiTest {
 		String dated = added(owner, body(home, "\"startDate\": \"" + TODAY.minusYears(3) + "\", \"endDate\": \""
 			+ TODAY.minusYears(2) + "\", \"initialRentInr\": 20000"));
 		edit(owner, dated, "{\"initialRentInr\": 20000}")
-			.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ENDED"));
+			.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ENDED"))
+			.andExpect(jsonPath("$.startDate").doesNotExist())
+			.andExpect(jsonPath("$.endDate").doesNotExist());
 		assertThat(stored(dated).getEndedAt()).isNotNull();
 	}
 

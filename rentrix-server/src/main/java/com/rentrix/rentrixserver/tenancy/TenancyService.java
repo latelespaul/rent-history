@@ -706,7 +706,7 @@ public class TenancyService {
 		if (!errors.isEmpty()) {
 			throw ApiException.validation(errors);
 		}
-		if (start == null && tenancy.getStatus() == TenancyStatus.ENDED) {
+		if (start == null && tenancy.getStartDate() == null && tenancy.getStatus() == TenancyStatus.ENDED) {
 			end = tenancy.getEndDate();
 		}
 		boolean contactChanged = contact != null && (!Objects.equals(contact.email(), tenancy.getInviteEmail())
