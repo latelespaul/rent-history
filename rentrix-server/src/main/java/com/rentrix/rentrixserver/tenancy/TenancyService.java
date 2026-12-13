@@ -475,9 +475,13 @@ public class TenancyService {
 		closeInvites(tenancy);
 		Tenancy saved = tenancies.saveAndFlush(tenancy);
 		// The starting rent the other side proposed is now confirmed by both (D-25).
-		rentRecords.findByTenancyIdOrderByEffectiveFromAsc(saved.getId()).stream()
-			.filter(r -> r.getStatus() == RentRecordStatus.PROPOSED && RentRecordService.starting(r)
-				&& !r.getAddedBy().getId().equals(me.getId()))
+		List<RentRecord> starting = rentRecords.findByTenancyIdOrderByEffectiveFromAsc(saved.getId()).stream()
+			.filter(RentRecordService::starting).toList();
+		if (starting.isEmpty()) {
+			writeFirstRecord(saved, initiator(saved), RentRecordStatus.CONFIRMED);
+		}
+		starting.stream()
+			.filter(r -> r.getStatus() == RentRecordStatus.PROPOSED && !r.getAddedBy().getId().equals(me.getId()))
 			.findFirst()
 			.ifPresent(first -> {
 				first.setStatus(RentRecordStatus.CONFIRMED);
@@ -757,7 +761,7 @@ public class TenancyService {
 			requireHomeFree(tenancy.getProperty(), tenancy.getId(), start, end, me);
 		}
 		if (CONFIRMED.contains(tenancy.getStatus())) {
-			boolean ended = end != null || start == null && endedUndated;
+			boolean ended = end != null || start == null && tenancy.getStatus() == TenancyStatus.ENDED;
 			tenancy.setStatus(ended ? TenancyStatus.ENDED : TenancyStatus.ACTIVE);
 			tenancy.setEndedAt(ended ? Optional.ofNullable(tenancy.getEndedAt()).orElse(now()) : null);
 			syncFirstRecord(tenancy, first, me);
@@ -1057,6 +1061,12 @@ public class TenancyService {
 		return tenancy.getConfirmedAt() != null || tenancy.getInitiatedBy() == TenancyParty.LANDLORD;
 	}
 
+	/** The owner of an add learns who matched only once that tenant confirms (LT-3). */
+	public static boolean tenantHidden(Tenancy tenancy, TenancyParty side, boolean admin) {
+		return side == TenancyParty.LANDLORD && !admin && tenancy.getInitiatedBy() == TenancyParty.LANDLORD
+			&& tenancy.getConfirmedAt() == null;
+	}
+
 	static Role roleOf(TenancyParty side) {
 		return side == TenancyParty.LANDLORD ? Role.LANDLORD : Role.TENANT;
 	}
@@ -1219,9 +1229,7 @@ public class TenancyService {
 			creator,
 			creator && t.getConfirmedAt() == null,
 			canSayNotMe(t, me));
-		// The owner of an add learns who matched only once that tenant confirms (LT-3).
-		boolean tenantHidden = side == TenancyParty.LANDLORD && !admin && t.getInitiatedBy() == TenancyParty.LANDLORD
-			&& t.getConfirmedAt() == null;
+		boolean tenantHidden = tenantHidden(t, side, admin);
 		boolean ownerAdd = t.getInitiatedBy() == TenancyParty.LANDLORD;
 		TenancyView.LinkState linkState = !ownerAdd ? TenancyView.LinkState.NONE
 			: t.getConfirmedAt() != null ? TenancyView.LinkState.CONFIRMED : TenancyView.LinkState.WAITING;

@@ -411,6 +411,56 @@ class OwnerAddsTenantApiTest {
 		claim(invitee, raw).andExpect(status().isOk()).andExpect(jsonPath("$.myRole").value("TENANT"));
 		act(invitee, migrated.getPublicId().toString(), "confirm").andExpect(status().isOk())
 			.andExpect(jsonPath("$.linkState").value("CONFIRMED"));
+		// Its starting rent, which no S3 add proposed, enters the rent history confirmed by both (D-25).
+		assertThat(rentRecords.findByTenancyIdOrderByEffectiveFromAsc(migrated.getId())).singleElement()
+			.satisfies(r -> {
+				assertThat(r.getStatus()).isEqualTo(RentRecordStatus.CONFIRMED);
+				assertThat(r.getMonthlyRentInr()).isEqualTo(25_000L);
+				assertThat(r.getEffectiveFrom()).isEqualTo(TODAY.minusMonths(4).withDayOfMonth(1));
+			});
+	}
+
+	@Test
+	void theOwnersReviewTaskAndReviewNameNobodyUntilTheLinkedTenantConfirms() throws Exception {
+		User owner = data.approved("Quiet Owner", Role.LANDLORD);
+		User tenant = data.verified("Quiet Tenant", Role.TENANT);
+		String id = added(owner, body(home(owner), "\"counterpartyEmail\": \"" + tenant.getEmail()
+			+ "\", \"livesThere\": false"));
+		assertThat(stored(id).getTenant().getId()).isEqualTo(tenant.getId());
+		// LT-3: the same as no match.
+		mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/me/review-tasks")
+				.header("Authorization", support.bearer(owner)))
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].counterparty.id").doesNotExist())
+			.andExpect(jsonPath("$[0].counterparty.shortName").value("Your tenant"));
+		String body = reviewTenant(owner, id).andExpect(status().isCreated())
+			.andExpect(jsonPath("$.tenant.subject").doesNotExist())
+			.andReturn().getResponse().getContentAsString();
+		String reviewId = JsonPath.read(body, "$.tenant.id");
+		getReview(owner, reviewId).andExpect(jsonPath("$.subject").doesNotExist());
+
+		act(tenant, id, "confirm").andExpect(status().isOk());
+		getReview(owner, reviewId).andExpect(jsonPath("$.subject.id").value(tenant.getPublicId().toString()));
+	}
+
+	@Test
+	void editingAnEndedOwnersAddWithNoDatesKeepsItEnded() throws Exception {
+		User owner = data.approved("Keep Ended Owner", Role.LANDLORD);
+		Property home = home(owner);
+		// Ended through "end" while undated: it keeps its end date, which the edit form does not send back.
+		String undated = added(owner, body(home, "\"initialRentInr\": 15000"));
+		mvc.perform(post("/tenancies/" + undated + "/end").header("Authorization", support.bearer(owner))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"endDate\": \"" + TODAY.minusDays(3) + "\"}"))
+			.andExpect(status().isOk());
+		edit(owner, undated, "{\"initialRentInr\": 16000}")
+			.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ENDED"));
+		assertThat(stored(undated).getEndedAt()).isNotNull();
+		// A dated stay that ended whose owner clears both dates.
+		String dated = added(owner, body(home, "\"startDate\": \"" + TODAY.minusYears(3) + "\", \"endDate\": \""
+			+ TODAY.minusYears(2) + "\", \"initialRentInr\": 20000"));
+		edit(owner, dated, "{\"initialRentInr\": 20000}")
+			.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ENDED"));
+		assertThat(stored(dated).getEndedAt()).isNotNull();
 	}
 
 	@Test
@@ -612,6 +662,11 @@ class OwnerAddsTenantApiTest {
 		assertThat(row.getInviteEmail()).isNull();
 		assertThat(row.getInvitePhoneHmac()).isNull();
 		assertThat(row.getInvitePhoneLast4()).isNull();
+	}
+
+	private ResultActions getReview(User caller, String id) throws Exception {
+		return mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/reviews/" + id)
+			.header("Authorization", support.bearer(caller)));
 	}
 
 	private ResultActions claim(User caller, String token) throws Exception {

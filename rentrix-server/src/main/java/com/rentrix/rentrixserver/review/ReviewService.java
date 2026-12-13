@@ -547,6 +547,9 @@ public class ReviewService {
 					case TENANT_TO_PROPERTY -> null;
 				};
 				// A tenancy with no linked tenant (tenant_id NULL, landlord-adds-tenant LT-5) has no one to name yet.
+				if (direction == ReviewDirection.LANDLORD_TO_TENANT && TenancyService.tenantHidden(tenancy, side, false)) {
+					counterparty = null;
+				}
 				PartyRef ref = counterparty != null ? party(counterparty)
 					: direction == ReviewDirection.LANDLORD_TO_TENANT ? new PartyRef(null, YOUR_TENANT) : null;
 				tasks.add(new ReviewTask(tenancy.getPublicId(), direction, propertyRef(tenancy.getProperty()), ref,
@@ -923,7 +926,7 @@ public class ReviewService {
 			textHidden && !privileged ? null : r.getCons(),
 			textHidden ? Boolean.TRUE : null,
 			authorLine(r, me, admin),
-			r.getSubjectUser() == null ? null : person(r, r.getSubjectUser(), me, admin),
+			r.getSubjectUser() == null || subjectHidden(r, me, admin) ? null : person(r, r.getSubjectUser(), me, admin),
 			propertyRef(r.getProperty()),
 			// D-169: the stay and the exact times only for the author and admins; others get only the year (D-171) and
 			// "edited".
@@ -966,6 +969,12 @@ public class ReviewService {
 		return new ReviewView.Author(admin ? author.getPublicId() : null, label(r, author), stayLength,
 			isSelf(author, me) || admin ? PublicNames.of(author) : null,
 			identity.trustBadges(author, r.getTenancy().getEvidenceLevel() == EvidenceLevel.DOCUMENT));
+	}
+
+	/** The tenant an owner's add silently linked, which that owner may not learn before the tenant confirms (LT-3). */
+	private static boolean subjectHidden(Review r, User me, boolean admin) {
+		return me != null && r.getDirection() == ReviewDirection.LANDLORD_TO_TENANT
+			&& TenancyService.tenantHidden(r.getTenancy(), sideOf(r.getTenancy(), me), admin);
 	}
 
 	/** The reviewed person (D-168): label for everyone, the name only for that person and admins. */
