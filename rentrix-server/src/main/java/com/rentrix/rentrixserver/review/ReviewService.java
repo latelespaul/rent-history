@@ -63,6 +63,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -217,9 +218,19 @@ public class ReviewService {
 			throw ApiException.rule("landlord_not_on_platform",
 				"This home's landlord is not on the platform yet, so only the home can be reviewed.");
 		}
+		// A stay the owner added stands before its tenant backs it (LT-1); the tenant answers "Yes, I rented it" first,
+		// so a review from someone who may yet say "Not me" never publishes (LT-4, LT-7).
+		if (side == TenancyParty.TENANT && tenancy.getInitiatedBy() == TenancyParty.LANDLORD
+			&& tenancy.getConfirmedAt() == null) {
+			throw ApiException.rule("confirm_first", "Confirm that you rented this home first, then review it.");
+		}
 		approvals.require(me, roleOf(side));
 		requireAccount(me);
 		LocalDate today = today();
+		if (ReviewWindow.needsStartDate(tenancy)) {
+			throw ApiException.rule("start_date_required", "Add the month you moved in first: reviews of a current "
+				+ "stay open " + ReviewWindow.OPENS_AFTER_DAYS + " days after move-in.");
+		}
 		if (today.isBefore(ReviewWindow.opensOn(tenancy))) {
 			throw ApiException.rule("review_window_not_open",
 				"Reviews for this tenancy open on " + ReviewWindow.opensOn(tenancy) + ".");
@@ -255,8 +266,9 @@ public class ReviewService {
 		} else {
 			Optional<Review> counter = reviews.findByTenancyIdAndDirection(tenancy.getId(), counterOf(direction));
 			// The counter-review reveals both (D-46). One already published (its 14 days ran out) or withdrawn
-			// leaves nothing to protect, so this one publishes at once too.
-			if (counter.isPresent()) {
+			// leaves nothing to protect, so this one publishes at once too. A review of a tenant who does not stand
+			// behind the stay never publishes (LT-7).
+			if (counter.isPresent() && tenantBacked(tenancy)) {
 				published.add(review);
 				if (counter.get().getStatus() == ReviewStatus.AWAITING_REVEAL) {
 					published.add(counter.get());
@@ -399,7 +411,8 @@ public class ReviewService {
 	}
 
 	/**
-	 * Reveal job (D-46): person reviews hidden for 14 days publish alone.
+	 * Reveal job (D-46): person reviews hidden for 14 days publish alone. An owner's review of a tenant waits until the
+	 * tenancy is tenant-backed, then 14 days from the later of its submission and the backing (LT-7).
 	 *
 	 * @return the number of reviews published
 	 */
@@ -410,7 +423,7 @@ public class ReviewService {
 		int published = 0;
 		for (UUID id : due) {
 			Review review = reviews.lockByPublicId(id).orElse(null);
-			if (review != null && review.getStatus() == ReviewStatus.AWAITING_REVEAL) {
+			if (review != null && review.getStatus() == ReviewStatus.AWAITING_REVEAL && revealable(review, now)) {
 				publish(review, now);
 				published++;
 			}
@@ -508,7 +521,14 @@ public class ReviewService {
 		List<ReviewTask> tasks = new ArrayList<>();
 		for (Tenancy tenancy : mine) {
 			TenancyParty side = sideOf(tenancy, me);
-			if (side == null || !ReviewWindow.isOpen(tenancy, today)) {
+			// An undated running stay is listed for the owner who added it: the form asks for the move-in month (LT-12).
+			boolean undatedOwn = ReviewWindow.needsStartDate(tenancy) && side == tenancy.getInitiatedBy();
+			if (side == null || !ReviewWindow.isOpen(tenancy, today) && !undatedOwn) {
+				continue;
+			}
+			// A tenant reviews an owner's add only after "Yes, I rented it" (LT-4).
+			if (side == TenancyParty.TENANT && tenancy.getInitiatedBy() == TenancyParty.LANDLORD
+				&& tenancy.getConfirmedAt() == null) {
 				continue;
 			}
 			Map<ReviewDirection, Review> written = reviews.findByTenancyId(tenancy.getId()).stream()
@@ -534,11 +554,53 @@ public class ReviewService {
 					counter != null && counter.getStatus() == ReviewStatus.AWAITING_REVEAL));
 			}
 		}
-		tasks.sort(Comparator.comparing(t -> t.period().from()));
+		// An undated stay has no period ("Dates not given") and sorts last (LT-12).
+		tasks.sort(Comparator.comparing(t -> t.period() == null ? null : t.period().from(),
+			Comparator.nullsLast(Comparator.naturalOrder())));
 		return tasks;
 	}
 
 	// -------------------------------------------------------------- helpers
+	
+	/**
+	 * LT-7: a tenant stands behind the tenancy when one is linked and they started it, confirmed it, or the team
+	 * verified it. Only then may the owner's review of them publish.
+	 */
+	static boolean tenantBacked(Tenancy tenancy) {
+		return backedAt(tenancy) != null;
+	}
+	
+	/** When the tenancy became tenant-backed (LT-7), from existing columns only; null while it is not. */
+	static Instant backedAt(Tenancy tenancy) {
+		if (tenancy.getTenant() == null) {
+			return null;
+		}
+		List<Instant> times = new ArrayList<>();
+		if (tenancy.getInitiatedBy() == TenancyParty.TENANT) {
+			times.add(tenancy.getCreatedAt());
+		}
+		if (tenancy.getConfirmedAt() != null) {
+			times.add(tenancy.getConfirmedAt());
+		}
+		if (tenancy.getVerificationStatus() == VerificationState.VERIFIED) {
+			times.add(tenancy.getVerificationDecidedAt() != null ? tenancy.getVerificationDecidedAt()
+				: tenancy.getCreatedAt());
+		}
+		return times.stream().filter(Objects::nonNull).min(Comparator.naturalOrder()).orElse(null);
+	}
+	
+	/** Whether the reveal job may publish {@code review} now (D-46, LT-7). */
+	private static boolean revealable(Review review, Instant now) {
+		if (review.getDirection() != ReviewDirection.LANDLORD_TO_TENANT) {
+			return true;
+		}
+		Instant backed = backedAt(review.getTenancy());
+		if (backed == null || review.getSubjectUser() == null) {
+			return false;
+		}
+		Instant from = backed.isAfter(review.getSubmittedAt()) ? backed : review.getSubmittedAt();
+		return !now.isBefore(from.plus(REVEAL_AFTER));
+	}
 	
 	/**
 	 * A review list's order (D-169) must not give away who posted when: equal ratings, or every review of an unsorted
@@ -966,8 +1028,11 @@ public class ReviewService {
 		return new ReviewView.PropertyRef(p.getPublicId(), p.getBuildingName(), p.getLocality(), CityRef.of(p.getCity()));
 	}
 
-	/** Month and year only (D-57). */
+	/** Month and year only (D-57); null for an undated stay, "Dates not given" (LT-12). */
 	static ReviewView.Period period(Tenancy t) {
+		if (t.getStartDate() == null) {
+			return null;
+		}
 		return new ReviewView.Period(YearMonth.from(t.getStartDate()),
 			t.getEndDate() == null ? null : YearMonth.from(t.getEndDate()));
 	}

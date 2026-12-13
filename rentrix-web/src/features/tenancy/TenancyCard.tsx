@@ -15,7 +15,15 @@ import {
 import { useMode } from "@/features/mode/useMode"
 import { rupees } from "@/features/property/labels"
 import type { Tenancy } from "@/types/api"
-import { counterparty, dateLabel, rentLine, TENANCY_STATUS, tenancyHome } from "./labels"
+import {
+  counterparty,
+  DATES_NOT_GIVEN,
+  dateLabel,
+  linkLabel,
+  rentLine,
+  TENANCY_STATUS,
+  tenancyHome,
+} from "./labels"
 import { TenancyActions } from "./TenancyActions"
 
 /**
@@ -28,9 +36,11 @@ export function TenancyFacts({ tenancy }: { tenancy: Tenancy }) {
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-ink-700">
       <span className="inline-flex items-center gap-1.5">
         <CalendarIcon size={16} className="text-ink-500" />
-        {tenancy.endDate
-          ? `${dateLabel(tenancy.startDate)} – ${dateLabel(tenancy.endDate)}`
-          : `Since ${dateLabel(tenancy.startDate)}`}
+        {!tenancy.startDate
+          ? DATES_NOT_GIVEN
+          : tenancy.endDate
+            ? `${dateLabel(tenancy.startDate)} – ${dateLabel(tenancy.endDate)}`
+            : `Since ${dateLabel(tenancy.startDate)}`}
       </span>
       <span className="num inline-flex items-center gap-1.5">
         <RupeeIcon size={16} className="text-ink-500" />
@@ -159,6 +169,9 @@ export function TenancyCard({ tenancy }: { tenancy: Tenancy }) {
           {/* Its own line: a " · " before it started the wrapped line on a phone. */}
           <p className="text-sm text-ink-500" data-testid="tenancy-counterparty">
             {counterparty(tenancy)}
+            {linkLabel(tenancy) && (
+              <span data-testid="tenancy-link-state"> · {linkLabel(tenancy)}</span>
+            )}
           </p>
           <TenancyFacts tenancy={tenancy} />
         </div>

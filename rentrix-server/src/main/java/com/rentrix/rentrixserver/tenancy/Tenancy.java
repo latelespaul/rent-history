@@ -45,7 +45,8 @@ public class Tenancy extends PublicEntity {
 	@JoinColumn(name = "tenant_id")
 	private User tenant;
 	
-	@Column(name = "start_date", nullable = false)
+	/** Null when the owner added the tenant without a move-in date: "Dates not given" (LT-12). */
+	@Column(name = "start_date")
 	private LocalDate startDate;
 	
 	/** Null while the tenancy is current. */
@@ -74,6 +75,23 @@ public class Tenancy extends PublicEntity {
 	
 	@Column(name = "invite_email", length = 320)
 	private String inviteEmail;
+	
+	/** The owner's private label for the tenant they added (LT-2): the owner, the linked tenant and admins only. */
+	@Column(name = "tenant_name", length = 80)
+	private String tenantName;
+	
+	/** HMAC-SHA256 (ID_HASH_KEY) of the phone the owner typed, used only to link the tenant (LT-2, LT-3). */
+	@Column(name = "invite_phone_hmac", length = 64)
+	private String invitePhoneHmac;
+	
+	/** The last 4 digits of that phone, shown masked to the owner and admins. */
+	@Column(name = "invite_phone_last4", length = 4)
+	private String invitePhoneLast4;
+	
+	/** The account that answered "Not me" (LT-4): the contact is frozen and the tenancy never matched again. */
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "link_refused_by")
+	private User linkRefusedBy;
 	
 	@Column(name = "decline_reason", length = 500)
 	private String declineReason;

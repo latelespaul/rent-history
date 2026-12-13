@@ -108,7 +108,9 @@ public class AccountDeletionService {
 				+ " where t.status = :pending and (t.landlord = :user or t.tenant = :user)")
 			.setParameter("cancelled", TenancyStatus.CANCELLED).setParameter("pending", TenancyStatus.PENDING_CONFIRMATION)
 			.setParameter("now", now).setParameter("user", user).executeUpdate();
-		bulk("update Tenancy t set t.inviteEmail = null where t.landlord = :user or t.tenant = :user", user);
+		// The tenant contact an owner typed goes too (LT-10), so an unlinked stay of a deleted owner is never linked.
+		bulk("update Tenancy t set t.inviteEmail = null, t.tenantName = null, t.invitePhoneHmac = null,"
+			+ " t.invitePhoneLast4 = null where t.landlord = :user or t.tenant = :user", user);
 		
 		// The account row stays for the records that name it, with nothing personal left.
 		user.setEmail(null);

@@ -127,6 +127,10 @@ public class TestData {
 		tenancy.setInitialRentInr(25_000L);
 		tenancy.setInitiatedBy(TenancyParty.LANDLORD);
 		tenancy.setStatus(status);
+		// A current or ended stay here is one both sides confirmed, as every owner-started one was before S3 (LT-1).
+		if (tenant != null && (status == TenancyStatus.ACTIVE || status == TenancyStatus.ENDED)) {
+			tenancy.setConfirmedAt(Instant.parse("2025-01-04T00:00:00Z"));
+		}
 		return tenancies.save(tenancy);
 	}
 	

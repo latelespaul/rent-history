@@ -183,3 +183,46 @@ describe("edit a home (D-156)", () => {
     ).toEqual({ society: "Too short.", pincode: "Not in Pune.", street: "Too long." })
   })
 })
+
+describe("edit an owner's add (landlord-adds-tenant S3)", () => {
+  const added: Tenancy = {
+    ...own,
+    myRole: "LANDLORD",
+    initiatedBy: "LANDLORD",
+    tenant: null,
+    tenantLabel: "Priya S.",
+    inviteEmail: "p***@e***.test",
+    invitePhone: "+91 XXXXXX3210",
+    linkState: "WAITING",
+    startDate: null,
+    status: "ENDED",
+  }
+
+  it("keeps an undated ended stay undated, sends no dates and keeps a contact left empty", () => {
+    const draft = tenancyDraft(added)
+    expect(draft.startDate).toBe("")
+    expect(draft.stillLiving).toBe(false)
+    expect(draft.tenant).toEqual({ name: "Priya S.", email: "", phone: "" })
+    expect(checkTenancyDraft(draft, added, TODAY)).toEqual({})
+    const update = toTenancyUpdate(draft)
+    expect(update.startDate).toBeNull()
+    expect(update.endDate).toBeNull()
+    expect(update.tenant).toEqual({ name: "Priya S." })
+  })
+
+  it("sends a new email or phone only when typed, and checks the email", () => {
+    const draft = {
+      ...tenancyDraft(added),
+      tenant: { name: "", email: "bad", phone: "98765 43210" },
+    }
+    expect(checkTenancyDraft(draft, added, TODAY).tenantEmail).toMatch(/valid email/)
+    expect(
+      toTenancyUpdate({ ...draft, tenant: { ...draft.tenant, email: "a@b.co" } }).tenant,
+    ).toEqual({
+      name: "",
+      email: "a@b.co",
+      phone: "98765 43210",
+    })
+    expect(tenancyErrorKey("tenant.phone")).toBe("tenantPhone")
+  })
+})
