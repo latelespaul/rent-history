@@ -453,7 +453,8 @@ class OwnerAddsTenantApiTest {
 				.contentType(MediaType.APPLICATION_JSON).content("{\"endDate\": \"" + TODAY.minusDays(3) + "\"}"))
 			.andExpect(status().isOk());
 		edit(owner, undated, "{\"initialRentInr\": 16000}")
-			.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ENDED"));
+			.andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ENDED"))
+			.andExpect(jsonPath("$.endDate").value(TODAY.minusDays(3).toString()));
 		assertThat(stored(undated).getEndedAt()).isNotNull();
 		// A dated stay that ended whose owner clears both dates.
 		String dated = added(owner, body(home, "\"startDate\": \"" + TODAY.minusYears(3) + "\", \"endDate\": \""
