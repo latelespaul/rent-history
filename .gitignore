@@ -59,3 +59,8 @@ todo.txt
 # --- Documentation files ----------------------------------------------------
 rentrix-docs/
 rentrix-docs/
+# --- Production compose (deploy/) -------------------------------------------
+# Real env files and state stay on the server; only the *.example files are committed.
+deploy/.env
+deploy/env/*.env
+deploy/state/
