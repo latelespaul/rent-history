@@ -9,9 +9,15 @@ export function agreementDone(tenancy: Pick<Tenancy, "evidenceLevel">): boolean 
   return tenancy.evidenceLevel === "DOCUMENT"
 }
 
-/** Whether the "Rate and review" step is still open: not written yet (the window never closes). */
+/**
+ * Whether the "Rate and review" step is still open: not written yet (the window never closes).
+ * A stay an owner added waits for the tenant's "Yes, I rented it" first (LT-4), and an undated
+ * running one for its move-in month (LT-12).
+ */
 export function reviewStepOpen(tenancy: Tenancy): boolean {
-  return !tenancy.reviewed && reviewWindow(tenancy, today()).state !== "none"
+  if (tenancy.initiatedBy === "LANDLORD" && !tenancy.confirmedAt) return false
+  const state = reviewWindow(tenancy, today()).state
+  return !tenancy.reviewed && state !== "none" && state !== "needs_start"
 }
 
 /**

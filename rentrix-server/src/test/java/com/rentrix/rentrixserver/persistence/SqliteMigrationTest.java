@@ -73,7 +73,11 @@ class SqliteMigrationTest {
 			Integer.class)).isZero();
 		assertThat(jdbc.queryForList("select name from sqlite_master where type = 'index' and tbl_name = 'tenancies'"
 			+ " and name like 'ix_%'", String.class)).containsExactlyInAnyOrder("ix_tenancies_property_status",
-			"ix_tenancies_tenant_status", "ix_tenancies_landlord_status", "ix_tenancies_pair", "ix_tenancies_verification");
+			"ix_tenancies_tenant_status", "ix_tenancies_landlord_status", "ix_tenancies_pair", "ix_tenancies_verification",
+			"ix_tenancies_invite_email", "ix_tenancies_invite_phone");
+		// V26 rebuilt it again with start_date nullable (landlord-adds-tenant LT-12)
+		assertThat(jdbc.queryForObject("select \"notnull\" from pragma_table_info('tenancies') where name = 'start_date'",
+			Integer.class)).isZero();
 		assertThat(jdbc.queryForList("select \"table\" from pragma_foreign_key_list('reviews')", String.class))
 			.contains("tenancies");
 		assertThat(jdbc.queryForList("pragma foreign_key_check", Object.class)).isEmpty();

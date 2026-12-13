@@ -172,12 +172,16 @@ public class RentRecordService {
 	/** The tenancy's first rent record, made from its starting rent; a tenancy without a starting rent has none. */
 	static boolean starting(RentRecord record) {
 		Tenancy tenancy = record.getTenancy();
-		return tenancy.getInitialRentInr() != null
+		return tenancy.getInitialRentInr() != null && tenancy.getStartDate() != null
 			&& record.getEffectiveFrom().equals(tenancy.getStartDate().withDayOfMonth(1))
 			&& Objects.equals(tenancy.getInitialRentInr(), record.getMonthlyRentInr());
 	}
 
 	private void requireMonth(Tenancy tenancy, LocalDate month) {
+		if (tenancy.getStartDate() == null) {
+			// An undated stay has no month to count rent changes from (LT-12).
+			throw ApiException.rule("start_date_required", "Add the move-in month to this stay first.");
+		}
 		LocalDate first = tenancy.getStartDate().withDayOfMonth(1);
 		LocalDate last = tenancy.getEndDate() != null ? tenancy.getEndDate()
 			: tenancyService.today().withDayOfMonth(1).plusMonths(1);

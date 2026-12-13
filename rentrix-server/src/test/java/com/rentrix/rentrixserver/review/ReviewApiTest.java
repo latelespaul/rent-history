@@ -716,6 +716,7 @@ class ReviewApiTest {
 		User tenant = approved("Tara Tenant", Role.TENANT);
 		Tenancy tenancy = ended(home(landlord), tenant, TODAY.minusMonths(8), TODAY.minusMonths(1));
 		tenancy.setInitiatedBy(com.rentrix.rentrixserver.tenancy.TenancyParty.TENANT);
+		tenancy.setConfirmedAt(null);
 		tenancies.saveAndFlush(tenancy);
 		String id = written(tenant, tenancy, ReviewDirection.TENANT_TO_PROPERTY, 4);
 		

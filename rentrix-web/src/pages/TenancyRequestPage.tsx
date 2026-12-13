@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from "react"
 import { useMutation } from "@tanstack/react-query"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
-import { createTenancy } from "@/api/tenancies"
+import { confirmTenancy, createTenancy } from "@/api/tenancies"
 import { isApiError } from "@/api/errors"
 import { Container } from "@/components/layout/Container"
 import { Button } from "@/components/ui/button"
@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label"
 import { Notice } from "@/components/ui/notice"
 import { EmptyState } from "@/components/ui/states"
 import { useAuth } from "@/features/auth/authContext"
-import { placeLine, propertyTitle } from "@/features/property/labels"
+import { monthLabel, placeLine, propertyTitle } from "@/features/property/labels"
 import { useProperty } from "@/features/property/useProperties"
 import { ActionError } from "@/features/tenancy/ApprovalPrompt"
 import { PickHome } from "@/features/tenancy/PickHome"
@@ -26,6 +26,7 @@ import { useSessionDraft } from "@/lib/draft"
 import type { PropertyDetail, TenancyInput } from "@/types/api"
 
 const selectClass = "h-10 w-full rounded-md border border-line-strong bg-surface px-3 text-sm"
+const optional = <span className="font-normal text-ink-500">(optional)</span>
 
 function newKey(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -60,12 +61,53 @@ function Field({
 }
 
 /**
- * Record a tenancy (`/tenancies/new`, DESIGN.md "record-a-tenancy form"). A landlord invites a
- * tenant by email from one of their listed homes (D-34); a tenant picks the home first ("Which
- * home did you rent?", or `?property=` from a property page) and the landlord confirms within 14
- * days. `?as=tenant` (My tenancies in Tenant mode) records as the tenant even for a landlord. Both
- * sides then see it in `/me/tenancies`. What the user typed is kept in the tab (`useSessionDraft`), so a detour to
- * verify the phone does not lose it.
+ * 409 `tenancy_exists` (LT-8): the contact the owner typed belongs to a tenant who already recorded
+ * their stay at this home. The owner confirms that stay instead of adding it twice.
+ */
+function TenancyExists({ error }: { error: unknown }) {
+  const navigate = useNavigate()
+  const refresh = useRefreshTenancyData()
+  const conflict = isApiError(error) ? error.problem.conflict : undefined
+  const confirm = useMutation({
+    mutationFn: (id: string) => confirmTenancy(id),
+    onSuccess: async (tenancy) => {
+      await refresh()
+      navigate(`/tenancies/${tenancy.id}`)
+    },
+  })
+  if (!conflict?.tenancyId) return null
+  const id = conflict.tenancyId
+  const period = conflict.from
+    ? ` (${monthLabel(conflict.from)} – ${monthLabel(conflict.to) ?? "now"})`
+    : ""
+  return (
+    <Notice tone="warn" icon="tenancy" data-testid="tenancy-exists">
+      <p className="font-semibold">Your tenant already recorded this stay</p>
+      <p className="mt-1">
+        A tenant with this email or phone added their stay at this home{period}. Confirm it instead
+        of adding it again.
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button size="sm" disabled={confirm.isPending} onClick={() => confirm.mutate(id)}>
+          Yes, confirm their stay
+        </Button>
+        <Button asChild size="sm" variant="outline">
+          <Link to={`/tenancies/${id}`}>Open it</Link>
+        </Button>
+      </div>
+      {confirm.isError && <ActionError error={confirm.error} />}
+    </Notice>
+  )
+}
+
+/**
+ * Record a tenancy (`/tenancies/new`, DESIGN.md "record-a-tenancy form"). An owner adds a tenant
+ * on one of their listed homes with every field optional (landlord-adds-tenant S3): the stay
+ * stands at once, and the private email or phone only links the tenant's account, silently. A
+ * tenant picks the home first ("Which home did you rent?", or `?property=` from a property page)
+ * and the landlord confirms within 14 days. `?as=tenant` (My tenancies in Tenant mode) records as
+ * the tenant even for a landlord. Both sides then see it in `/me/tenancies`. What the user typed
+ * is kept in the tab (`useSessionDraft`), so a detour does not lose it.
  */
 export default function TenancyRequestPage() {
   const [params] = useSearchParams()
@@ -86,17 +128,23 @@ export default function TenancyRequestPage() {
 
   const [draft, setDraft, clearDraft] = useSessionDraft(`tenancy:${propertyParam}`, {
     propertyId: propertyParam,
+    name: "",
     email: "",
+    phone: "",
     startDate: "",
     endDate: "",
+    livesThere: "yes",
     rent: "",
     deposit: "",
   })
-  const { propertyId, email, startDate, endDate, rent, deposit } = draft
+  const { propertyId, name, email, phone, startDate, endDate, rent, deposit } = draft
+  const livesThere = draft.livesThere !== "no"
   const field = (name: keyof typeof draft) => (value: string) =>
     setDraft((current) => ({ ...current, [name]: value }))
   const setPropertyId = field("propertyId")
+  const setName = field("name")
   const setEmail = field("email")
+  const setPhone = field("phone")
   const setStartDate = field("startDate")
   const setEndDate = field("endDate")
   const setRent = field("rent")
@@ -125,19 +173,33 @@ export default function TenancyRequestPage() {
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault()
-    const errors = checkTenancyForm({ asLandlord, email, startDate, endDate, rent, deposit })
+    const errors = checkTenancyForm({
+      asLandlord,
+      email,
+      phone,
+      startDate,
+      endDate: asLandlord && livesThere ? "" : endDate,
+      livesThere,
+      rent,
+      deposit,
+    })
     setChecked(errors)
     if (Object.keys(errors).length > 0) {
       create.reset()
       return
     }
     const depositInr = wholeNumber(deposit)
+    const initialRentInr = wholeNumber(rent)
+    const ended = asLandlord ? !livesThere : Boolean(endDate)
     create.mutate({
       propertyId: chosen,
-      ...(asLandlord ? { counterpartyEmail: email.trim() } : {}),
-      startDate,
-      ...(endDate ? { endDate } : {}),
-      initialRentInr: wholeNumber(rent)!,
+      ...(asLandlord && name.trim() ? { counterpartyName: name.trim() } : {}),
+      ...(asLandlord && email.trim() ? { counterpartyEmail: email.trim() } : {}),
+      ...(asLandlord && phone.trim() ? { counterpartyPhone: phone.trim() } : {}),
+      ...(asLandlord ? { livesThere } : {}),
+      ...(startDate ? { startDate } : {}),
+      ...(ended && endDate ? { endDate } : {}),
+      ...(initialRentInr !== undefined ? { initialRentInr } : {}),
       ...(depositInr !== undefined ? { depositInr } : {}),
     })
   }
@@ -163,7 +225,7 @@ export default function TenancyRequestPage() {
           <EmptyState
             icon="home"
             title="No listed property yet"
-            description="A tenant can be invited once a property is published. Add one and submit it for review."
+            description="A tenant can be added once a property is published. Add one and submit it for review."
             action={
               <Button asChild>
                 <Link to="/me/properties/new">Add property</Link>
@@ -184,12 +246,12 @@ export default function TenancyRequestPage() {
       <Container className="max-w-[720px] space-y-6 py-8">
         <div>
           <h1 className="font-display text-3xl font-semibold text-ink-900">
-            {asLandlord ? "Invite a tenant" : "Record your tenancy"}
+            {asLandlord ? "Add a tenant" : "Record your tenancy"}
           </h1>
           <p className="mt-1 text-ink-500">
             {asLandlord
-              ? "The tenant gets an email, signs in and confirms. Nothing is public until both sides confirm."
-              : "The landlord confirms within 14 days, or the request expires. Nothing is public until both sides confirm."}
+              ? "Every field is optional. The stay is saved at once and shows “Not verified yet” until our team checks it."
+              : "The landlord confirms within 14 days, or the request expires. It shows “Not verified yet” until our team checks it."}
           </p>
         </div>
 
@@ -231,32 +293,72 @@ export default function TenancyRequestPage() {
           )}
 
           {asLandlord && (
-            <Field
-              id="tr-email"
-              label="Tenant email"
-              error={fieldError("counterpartyEmail")}
-              hint="Never shown to anyone else. You see it masked afterwards."
-            >
-              <Input
+            <fieldset className="space-y-4" aria-label="Your tenant">
+              <Field
+                id="tr-name"
+                label={<>Tenant&apos;s name {optional}</>}
+                hint="Only you see it."
+              >
+                <Input
+                  id="tr-name"
+                  autoComplete="off"
+                  maxLength={80}
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  className="h-10"
+                />
+              </Field>
+              <Field
                 id="tr-email"
-                type="email"
-                aria-required="true"
-                aria-invalid={fieldError("counterpartyEmail") ? true : undefined}
-                autoComplete="off"
-                value={email}
-                placeholder="name@example.com"
-                onChange={(e) => setEmail(e.target.value)}
-                className="h-10"
-              />
-            </Field>
+                label={<>Tenant email {optional}</>}
+                error={fieldError("counterpartyEmail")}
+              >
+                <Input
+                  id="tr-email"
+                  type="email"
+                  aria-invalid={fieldError("counterpartyEmail") ? true : undefined}
+                  autoComplete="off"
+                  value={email}
+                  placeholder="name@example.com"
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="h-10"
+                />
+              </Field>
+              <Field
+                id="tr-phone"
+                label={<>Tenant mobile number {optional}</>}
+                error={fieldError("counterpartyPhone")}
+              >
+                <Input
+                  id="tr-phone"
+                  type="tel"
+                  inputMode="tel"
+                  aria-invalid={fieldError("counterpartyPhone") ? true : undefined}
+                  autoComplete="off"
+                  value={phone}
+                  placeholder="98765 43210"
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="h-10"
+                />
+              </Field>
+              <Notice tone="info" icon="lock" data-testid="tenant-contact-privacy">
+                The email and phone are never shown to anyone. We use them only to link this stay to
+                your tenant&apos;s account if they have one, and you are not told whether they do.
+                You see them masked.
+              </Notice>
+            </fieldset>
           )}
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field id="tr-start" label="Start date" error={fieldError("startDate")}>
+            <Field
+              id="tr-start"
+              label={asLandlord ? <>Moved in {optional}</> : "Start date"}
+              error={fieldError("startDate")}
+            >
               <Input
                 id="tr-start"
                 type="date"
-                aria-required="true"
+                aria-required={asLandlord ? undefined : "true"}
                 aria-invalid={fieldError("startDate") ? true : undefined}
                 max={today()}
                 value={startDate}
@@ -264,30 +366,57 @@ export default function TenancyRequestPage() {
                 className="h-10"
               />
             </Field>
-            <Field
-              id="tr-end"
-              label={
-                <>
-                  End date <span className="font-normal text-ink-500">(only if it ended)</span>
-                </>
-              }
-              error={fieldError("endDate")}
-            >
-              <Input
+            {asLandlord && (
+              <label className="flex items-center gap-2 self-end pb-2 text-sm text-ink-900">
+                <input
+                  type="checkbox"
+                  data-testid="tr-lives-there"
+                  checked={livesThere}
+                  onChange={(e) => field("livesThere")(e.target.checked ? "yes" : "no")}
+                  className="size-4 accent-teal-600"
+                />
+                They still live here
+              </label>
+            )}
+            {(!asLandlord || !livesThere) && (
+              <Field
                 id="tr-end"
-                type="date"
-                max={today()}
-                min={startDate || undefined}
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="h-10"
-              />
-            </Field>
-            <Field id="tr-rent" label="Monthly rent (₹)" error={fieldError("initialRentInr")}>
+                label={
+                  asLandlord ? (
+                    <>
+                      Moved out{" "}
+                      <span className="font-normal text-ink-500">
+                        {startDate ? "" : "(optional without a move-in date)"}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      End date <span className="font-normal text-ink-500">(only if it ended)</span>
+                    </>
+                  )
+                }
+                error={fieldError("endDate")}
+              >
+                <Input
+                  id="tr-end"
+                  type="date"
+                  max={today()}
+                  min={startDate || undefined}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="h-10"
+                />
+              </Field>
+            )}
+            <Field
+              id="tr-rent"
+              label={asLandlord ? <>Monthly rent (₹) {optional}</> : "Monthly rent (₹)"}
+              error={fieldError("initialRentInr")}
+            >
               <Input
                 id="tr-rent"
                 inputMode="numeric"
-                aria-required="true"
+                aria-required={asLandlord ? undefined : "true"}
                 aria-invalid={fieldError("initialRentInr") ? true : undefined}
                 value={rent}
                 onChange={(e) => setRent(e.target.value)}
@@ -315,7 +444,7 @@ export default function TenancyRequestPage() {
 
           <Notice tone="info" icon="lock">
             Dates, deposit and the flat number stay private to the two of you. Only the monthly
-            rent, by month, joins the home&apos;s rent history once confirmed.
+            rent, by month, joins the home&apos;s rent history.
           </Notice>
           <Notice tone="info" icon="document">
             Rental agreement upload (private proof) comes with document uploads.
@@ -324,12 +453,14 @@ export default function TenancyRequestPage() {
           {create.isError &&
             (shownInline ? (
               <Notice tone="danger">Some details need a fix: see the messages above.</Notice>
+            ) : isApiError(create.error) && create.error.code === "tenancy_exists" ? (
+              <TenancyExists error={create.error} />
             ) : (
-              <ActionError error={create.error} startDate={startDate} />
+              <ActionError error={create.error} startDate={startDate || undefined} />
             ))}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={create.isPending || !chosen}>
-              {create.isPending ? "Sending…" : asLandlord ? "Send invite" : "Send to landlord"}
+              {create.isPending ? "Saving…" : asLandlord ? "Add tenant" : "Send to landlord"}
             </Button>
             <Button type="button" variant="ghost" onClick={() => navigate(-1)}>
               Cancel

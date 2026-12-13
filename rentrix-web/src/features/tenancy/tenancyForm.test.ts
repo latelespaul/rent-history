@@ -1,19 +1,37 @@
 import { describe, expect, it } from "vitest"
-import { checkTenancyForm, friendlyFieldError } from "./tenancyForm"
+import { checkTenancyForm, friendlyFieldError, isIndianMobile } from "./tenancyForm"
 
 const EMPTY = { asLandlord: true, email: "", startDate: "", endDate: "", rent: "", deposit: "" }
 
 describe("checkTenancyForm", () => {
-  it("names every missing required field, the rent included", () => {
-    expect(checkTenancyForm(EMPTY)).toEqual({
-      counterpartyEmail: "Enter the tenant's email address.",
+  it("asks the owner for nothing: every field of Add a tenant is optional (S3)", () => {
+    expect(checkTenancyForm(EMPTY)).toEqual({})
+  })
+
+  it("asks a tenant for the start date and the rent, and for no email", () => {
+    expect(checkTenancyForm({ ...EMPTY, asLandlord: false })).toEqual({
       startDate: "Enter the start date.",
       initialRentInr: "Enter the monthly rent.",
     })
   })
 
-  it("asks a tenant for no email", () => {
-    expect(checkTenancyForm({ ...EMPTY, asLandlord: false }).counterpartyEmail).toBeUndefined()
+  it("checks the owner's email and phone only when given", () => {
+    const errors = checkTenancyForm({ ...EMPTY, email: "not-an-email", phone: "12345" })
+    expect(errors.counterpartyEmail).toMatch(/valid email address/)
+    expect(errors.counterpartyPhone).toMatch(/10-digit Indian mobile number/)
+    expect(checkTenancyForm({ ...EMPTY, phone: "+91 98765-43210" })).toEqual({})
+    expect(isIndianMobile("919876543210")).toBe(true)
+    expect(isIndianMobile("5876543210")).toBe(false)
+  })
+
+  it("needs the move-out date of a dated stay they left, and a move-in date with a move-out one", () => {
+    expect(
+      checkTenancyForm({ ...EMPTY, startDate: "2025-01-01", livesThere: false }).endDate,
+    ).toMatch(/moved out/)
+    expect(checkTenancyForm({ ...EMPTY, livesThere: false })).toEqual({})
+    expect(
+      checkTenancyForm({ ...EMPTY, endDate: "2025-01-01", livesThere: false }).startDate,
+    ).toMatch(/moved in too/)
   })
 
   it("passes a complete form", () => {
@@ -57,7 +75,7 @@ describe("friendlyFieldError", () => {
         code: "email",
         message: "must be a well-formed email address",
       }),
-    ).toBe("Enter a valid email address, like name@example.com.")
+    ).toBe("Enter a valid email address, like name@example.com, or leave it empty.")
     expect(
       friendlyFieldError({
         field: "initialRentInr",

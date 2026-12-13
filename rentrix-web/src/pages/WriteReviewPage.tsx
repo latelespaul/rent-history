@@ -3,10 +3,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useParams } from "react-router-dom"
 import { isApiError } from "@/api/errors"
 import { fetchReviewTasks, myReviewKeys, reviewKeys, submitReviewForm } from "@/api/reviews"
-import { tenancyKeys } from "@/api/tenancies"
+import { tenancyKeys, updateTenancy } from "@/api/tenancies"
 import { Container } from "@/components/layout/Container"
 import { Button } from "@/components/ui/button"
 import { BuildingIcon, CheckIcon, ChevronRightIcon } from "@/components/ui/icons.gen"
+import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ErrorState } from "@/components/ui/states"
 import { Textarea } from "@/components/ui/textarea"
@@ -41,7 +42,8 @@ import {
 } from "@/features/review/form"
 import { StarPicker } from "@/features/review/StarPicker"
 import { ActionError } from "@/features/tenancy/ApprovalPrompt"
-import { dateLabel, tenancyHome, today } from "@/features/tenancy/labels"
+import { tenancyDraft, toTenancyUpdate } from "@/features/edit/tenancyEdit"
+import { DATES_NOT_GIVEN, dateLabel, tenancyHome, today } from "@/features/tenancy/labels"
 import { reviewWindow } from "@/features/tenancy/reviewWindow"
 import { useTenancy } from "@/features/tenancy/useTenancies"
 import { BRAND } from "@/lib/brand"
@@ -365,6 +367,59 @@ function Submitted({ result, tenancy }: { result: ReviewFormResult; tenancy: Ten
 }
 
 /** The form itself, one section per screen (D-157). */
+/**
+ * An undated running stay (LT-12): its review window opens 60 days after move-in (D-39), so the
+ * Stay step asks the owner who added it for the month first, with that reason, and saves it on
+ * the tenancy (`PATCH`, which also writes the starting rent from that month).
+ */
+function MoveInMonth({ tenancy }: { tenancy: Tenancy }) {
+  const queryClient = useQueryClient()
+  const [month, setMonth] = useState("")
+  const save = useMutation({
+    mutationFn: () =>
+      updateTenancy(tenancy.id, {
+        ...toTenancyUpdate({
+          ...tenancyDraft(tenancy),
+          startDate: `${month}-01`,
+          stillLiving: true,
+        }),
+      }),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: tenancyKeys.all }),
+        queryClient.invalidateQueries({ queryKey: reviewKeys.tasks }),
+      ]),
+  })
+  const thisMonth = today().slice(0, 7)
+  return (
+    <div className="space-y-2 rounded-lg border border-line p-4" data-testid="review-move-in">
+      <Label htmlFor="review-move-in-month">Month they moved in</Label>
+      <p className="text-sm text-ink-500">
+        Reviews of a current stay open 60 days after move-in, so we need the month first.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Input
+          id="review-move-in-month"
+          type="month"
+          max={thisMonth}
+          value={month}
+          onChange={(e) => setMonth(e.target.value)}
+          className="h-10 w-48"
+        />
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!month || month > thisMonth || save.isPending}
+          onClick={() => save.mutate()}
+        >
+          Save the month
+        </Button>
+      </div>
+      {save.isError && <ActionError error={save.error} />}
+    </div>
+  )
+}
+
 function ReviewForm({ tenancy, parts }: { tenancy: Tenancy; parts: Parts }) {
   // The owner's draft has its own key, so it never mixes with a tenant's on a shared device.
   const owner = Boolean(parts.tenant)
@@ -377,6 +432,7 @@ function ReviewForm({ tenancy, parts }: { tenancy: Tenancy; parts: Parts }) {
   const sections = sectionsFor(parts)
   const step = Math.min(draft.step, sections.length - 1)
   const section = sections[step]
+  const stayWindow = reviewWindow(tenancy, today())
 
   const submit = useMutation({
     mutationFn: () => submitReviewForm(tenancy.id, toRequest(draft, parts)),
@@ -428,6 +484,8 @@ function ReviewForm({ tenancy, parts }: { tenancy: Tenancy; parts: Parts }) {
   }
 
   function next() {
+    // The window must be open first: an undated running stay needs its move-in month (LT-12).
+    if (section === "stay" && stayWindow.state !== "open") return
     if (section === "overall") {
       const missing = missingOverall(draft, parts)
       if (Object.keys(missing).length > 0) return setErrors((e) => ({ ...e, ...missing }))
@@ -449,7 +507,7 @@ function ReviewForm({ tenancy, parts }: { tenancy: Tenancy; parts: Parts }) {
   }
 
   const landlordName = tenancy.landlord.shortName
-  const tenantName = tenancy.tenant?.shortName ?? "your tenant"
+  const tenantName = tenancy.tenant?.shortName ?? tenancy.tenantLabel ?? "your tenant"
   const ruleError =
     isApiError(submit.error) && submit.error.fieldErrors.length === 0 ? submit.error : null
 
@@ -538,12 +596,30 @@ function ReviewForm({ tenancy, parts }: { tenancy: Tenancy; parts: Parts }) {
         {section === "stay" && (
           <div className="space-y-3 text-sm text-ink-700">
             <dl className="space-y-1.5 rounded-lg bg-sunk p-4" data-testid="review-period">
-              <SummaryRow label="Moved in">{dateLabel(tenancy.startDate)}</SummaryRow>
-              <SummaryRow label="Moved out">
-                {tenancy.endDate ? dateLabel(tenancy.endDate) : "Still living here"}
-              </SummaryRow>
+              {tenancy.startDate ? (
+                <>
+                  <SummaryRow label="Moved in">{dateLabel(tenancy.startDate)}</SummaryRow>
+                  <SummaryRow label="Moved out">
+                    {tenancy.endDate ? dateLabel(tenancy.endDate) : "Still living here"}
+                  </SummaryRow>
+                </>
+              ) : (
+                <SummaryRow label="Dates">
+                  {DATES_NOT_GIVEN}
+                  {tenancy.status === "ENDED" ? " · Ended" : ""}
+                </SummaryRow>
+              )}
             </dl>
-            <p>The dates come from your tenancy. To change them, edit the tenancy.</p>
+            {stayWindow.state === "needs_start" ? (
+              <MoveInMonth tenancy={tenancy} />
+            ) : stayWindow.state === "not_yet" ? (
+              <p data-testid="review-window-not-yet">
+                You can review from {dateLabel(stayWindow.opens)}: reviews open 60 days after
+                move-in, or when the stay ends.
+              </p>
+            ) : (
+              <p>The dates come from your tenancy. To change them, edit the tenancy.</p>
+            )}
             {owner ? (
               <p>
                 You rate your tenant, {tenantName}. Every question is optional, except the overall
@@ -809,9 +885,11 @@ function Closed({ tenancy }: { tenancy: Tenancy }) {
             : `You can review it from ${dateLabel(window.opens)}: reviews open 60 days after you move in, or when you move out.`
           : window.state === "none"
             ? "Only a current or ended tenancy can be reviewed."
-            : owner
-              ? "You already reviewed this tenant."
-              : "You already reviewed this stay. You can change your review on the home’s page."}
+            : window.state === "needs_start"
+              ? "Add the month your tenant moved in first: reviews of a current stay open 60 days after move-in."
+              : owner
+                ? "You already reviewed this tenant."
+                : "You already reviewed this stay. You can change your review on the home’s page."}
       </p>
       {owner ? (
         <Button asChild variant="outline">
