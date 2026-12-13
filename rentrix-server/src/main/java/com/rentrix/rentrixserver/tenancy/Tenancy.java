@@ -81,6 +81,7 @@ public class Tenancy extends PublicEntity {
 	private String tenantName;
 	
 	/** HMAC-SHA256 (ID_HASH_KEY) of the phone the owner typed, used only to link the tenant (LT-2, LT-3). */
+	@JdbcTypeCode(SqlTypes.CHAR)
 	@Column(name = "invite_phone_hmac", length = 64)
 	private String invitePhoneHmac;
 	
