@@ -36,14 +36,14 @@ class TenancyNotifier {
 		email.send(new EmailMessage(tenancy.getInviteEmail(),
 			PublicNames.of(tenancy.getLandlord()) + " added you as a tenant on " + brand,
 			"""
-				%s says you rent %s, from %s%s.
+				%s says you rent %s%s%s.
 				
 				Sign in to %s with Google using this email address, then confirm or decline:
 				%s/tenancy-invite?token=%s
 				
 				The link works once and expires in 14 days. If you never rented this home, decline it or ignore this
 				email.""".formatted(PublicNames.of(tenancy.getLandlord()), home(tenancy),
-				tenancy.getStartDate(), rent(tenancy), brand, webBaseUrl,
+				from(tenancy), rent(tenancy), brand, webBaseUrl,
 				URLEncoder.encode(rawToken, StandardCharsets.UTF_8))));
 	}
 	
@@ -51,10 +51,27 @@ class TenancyNotifier {
 	void confirmRequest(Tenancy tenancy, User counterparty) {
 		User initiator = tenancy.getInitiatedBy() == TenancyParty.LANDLORD ? tenancy.getLandlord() : tenancy.getTenant();
 		send(counterparty, "Confirm your tenancy at " + home(tenancy), """
-			%s asked you to confirm a tenancy at %s, from %s%s.
+			%s asked you to confirm a tenancy at %s%s%s.
 			
 			Confirm or decline within 14 days: %s""".formatted(PublicNames.of(initiator),
-			home(tenancy), tenancy.getStartDate(), rent(tenancy), link(tenancy)));
+			home(tenancy), from(tenancy), rent(tenancy), link(tenancy)));
+	}
+	
+	/**
+	 * To the account an owner's add linked silently (LT-3): "Is this you?". It names the home and the owner, never how
+	 * the account was found.
+	 */
+	void addedYou(Tenancy tenancy, User to) {
+		send(to, "Is this you? A stay at " + home(tenancy), """
+			%s added a tenant at %s%s%s, and it may be you.
+			
+			If you rented this home, confirm it. If not, answer "Not me": %s""".formatted(
+			PublicNames.of(tenancy.getLandlord()), home(tenancy), from(tenancy), rent(tenancy), link(tenancy)));
+	}
+	
+	/** ", from 2025-03-01", or nothing for an undated stay (LT-12). */
+	private static String from(Tenancy tenancy) {
+		return tenancy.getStartDate() == null ? "" : ", from " + tenancy.getStartDate();
 	}
 	
 	/** " at Rs 32000 a month", or ", rent not shared" when the tenant left it out. */
@@ -84,9 +101,9 @@ class TenancyNotifier {
 	/** To a real landlord: a tenant recorded their own tenancy on the landlord's home (D-142). */
 	void recordedByTenant(Tenancy tenancy, User to) {
 		send(to, "A tenant recorded a tenancy on your home", """
-			%s recorded a tenancy at %s, from %s%s.
+			%s recorded a tenancy at %s%s%s.
 			If this is wrong, report it from the tenancy page: %s""".formatted(
-			PublicNames.of(tenancy.getTenant()), home(tenancy), tenancy.getStartDate(),
+			PublicNames.of(tenancy.getTenant()), home(tenancy), from(tenancy),
 			rent(tenancy), link(tenancy)));
 	}
 	

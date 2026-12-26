@@ -17,4 +17,15 @@ describe("review window (D-39)", () => {
       reviewWindow({ status: "PENDING_CONFIRMATION", startDate: "2026-03-01" }, "2026-11-22"),
     ).toEqual({ state: "none" })
   })
+
+  it("opens an undated stay once it ended and asks a running one for its move-in month (LT-12)", () => {
+    expect(reviewWindow({ status: "ENDED", startDate: null, endDate: null }, "2026-11-22")).toEqual(
+      {
+        state: "open",
+      },
+    )
+    expect(reviewWindow({ status: "ACTIVE", startDate: null }, "2026-11-22")).toEqual({
+      state: "needs_start",
+    })
+  })
 })

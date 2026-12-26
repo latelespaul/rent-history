@@ -1,11 +1,18 @@
 import { useState } from "react"
 import { useMutation } from "@tanstack/react-query"
-import { cancelTenancy, confirmTenancy, declineTenancy, endTenancy } from "@/api/tenancies"
+import {
+  cancelTenancy,
+  confirmTenancy,
+  declineTenancy,
+  endTenancy,
+  notMeTenancy,
+} from "@/api/tenancies"
 import { Button } from "@/components/ui/button"
 import { CheckIcon, XIcon } from "@/components/ui/icons.gen"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { useAuth } from "@/features/auth/authContext"
 import type { Tenancy } from "@/types/api"
 import { ActionError } from "./ApprovalPrompt"
 import { today, wholeNumber } from "./labels"
@@ -15,7 +22,9 @@ type Panel = null | "decline" | "end"
 
 /**
  * The buttons a party may press now (`actions`, §6). Confirm and end are approval-gated on the
- * API; decline and cancel never are (D-35), so a pending account can always say no.
+ * API; decline and cancel never are (D-35), so a pending account can always say no. The tenant an
+ * owner's add linked sees "Is this you?" with "Yes, I rented it" and "Not me" (LT-4); "Yes" may
+ * add the tenant role, so its new session is taken at once.
  */
 export function TenancyActions({
   tenancy,
@@ -25,6 +34,7 @@ export function TenancyActions({
   compact?: boolean
 }) {
   const { actions } = tenancy
+  const { acceptSession } = useAuth()
   const refresh = useRefreshTenancyData()
   const [panel, setPanel] = useState<Panel>(null)
   const [reason, setReason] = useState("")
@@ -32,10 +42,12 @@ export function TenancyActions({
   const [refund, setRefund] = useState("")
 
   const run = useMutation({
-    mutationFn: (action: "confirm" | "decline" | "cancel" | "end") => {
+    mutationFn: (action: "confirm" | "decline" | "cancel" | "end" | "notMe") => {
       switch (action) {
         case "confirm":
           return confirmTenancy(tenancy.id)
+        case "notMe":
+          return notMeTenancy(tenancy.id)
         case "decline":
           return declineTenancy(tenancy.id, reason.trim() || undefined)
         case "cancel":
@@ -49,19 +61,49 @@ export function TenancyActions({
         }
       }
     },
-    onSuccess: () => {
+    onSuccess: async (saved) => {
       setPanel(null)
+      if (saved.accessToken) await acceptSession({ accessToken: saved.accessToken })
       void refresh()
     },
   })
 
-  if (!actions.confirm && !actions.decline && !actions.cancel && !actions.end) return null
+  if (!actions.confirm && !actions.decline && !actions.cancel && !actions.end && !actions.notMe)
+    return null
   const size = compact ? "sm" : "default"
 
   return (
     <div className="space-y-3">
+      {actions.notMe && (
+        <div
+          className="space-y-3 rounded-lg border border-line bg-sunk/40 p-4"
+          data-testid="is-this-you"
+        >
+          <p className="font-semibold text-ink-900">Is this you?</p>
+          <p className="text-sm text-ink-700">
+            The owner added a tenant at this home
+            {tenancy.tenantLabel ? `, named “${tenancy.tenantLabel}”` : ""}, with your email or
+            phone. Confirm only if you rented it.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size={size} disabled={run.isPending} onClick={() => run.mutate("confirm")}>
+              <CheckIcon />
+              Yes, I rented it
+            </Button>
+            <Button
+              size={size}
+              variant="outline"
+              disabled={run.isPending}
+              onClick={() => run.mutate("notMe")}
+            >
+              <XIcon />
+              Not me
+            </Button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
-        {actions.confirm && (
+        {actions.confirm && !actions.notMe && (
           <Button size={size} disabled={run.isPending} onClick={() => run.mutate("confirm")}>
             <CheckIcon />
             Confirm tenancy
@@ -135,7 +177,7 @@ export function TenancyActions({
                 type="date"
                 value={endDate}
                 max={today()}
-                min={tenancy.startDate}
+                min={tenancy.startDate ?? undefined}
                 onChange={(e) => setEndDate(e.target.value)}
                 className="h-10"
               />

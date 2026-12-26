@@ -35,6 +35,14 @@ describe("next steps after adding a home (captain 2026-11-23 14:53)", () => {
     ).toBe(1)
   })
 
+  it("waits for Yes, I rented it on a stay an owner added, and for the move-in month (S3)", () => {
+    const added = { initiatedBy: "LANDLORD" as const, confirmedAt: null }
+    expect(stepsLeft(tenancy(added))).toBe(0)
+    expect(stepsLeft(tenancy({ ...added, confirmedAt: "2026-11-01T00:00:00Z" }))).toBe(1)
+    expect(stepsLeft(tenancy({ startDate: null }))).toBe(0)
+    expect(stepsLeft(tenancy({ startDate: null, status: "ENDED" }))).toBe(1)
+  })
+
   it("is only for the tenant's own live or past records", () => {
     expect(stepsLeft(tenancy({ myRole: "LANDLORD" }))).toBe(0)
     expect(stepsLeft(tenancy({ status: "PENDING_CONFIRMATION" }))).toBe(0)

@@ -37,7 +37,11 @@ export default function MyTenanciesPage() {
   const query = useMyTenancies(side)
 
   const items = query.data?.items ?? []
-  const needsAction = items.filter((t) => t.actions.confirm)
+  // A request waiting for the caller, or "Is this you?" on a stay an owner added. Backing someone
+  // else's stay that already stands ("Owner confirmed", LT-8) is optional, so it stays on its card.
+  const needsAction = items.filter(
+    (t) => t.actions.confirm && (t.status === "PENDING_CONFIRMATION" || t.actions.notMe),
+  )
   // Optional steps left on the tenant's own records stay visible until done (captain 2026-11-23 14:53).
   const withSteps = items.filter((t) => stepsLeft(t) > 0)
   const shown = items.filter((t) => groupOf(t.status) === tab)
@@ -58,7 +62,7 @@ export default function MyTenanciesPage() {
             {isLandlord ? (
               <Link to="/tenancies/new">
                 <PlusIcon />
-                Invite a tenant
+                Add a tenant
               </Link>
             ) : (
               // "Which home did you rent?" first, then the tenancy form (captain 2026-11-28); a
@@ -148,7 +152,7 @@ export default function MyTenanciesPage() {
                   title="Nothing here"
                   description={
                     isLandlord
-                      ? "Invite a tenant from one of your published properties."
+                      ? "Add a tenant on one of your published properties."
                       : side === "LANDLORD"
                         ? "Add a home you own: its tenancies show here."
                         : "Add the home you rent or rented: your tenancy shows at once."

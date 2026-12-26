@@ -18,6 +18,7 @@ import {
 import {
   counterparty,
   dateLabel,
+  linkLabel,
   monthlyRent,
   TENANCY_STATUS,
   tenancyHome,
@@ -44,7 +45,16 @@ function StatusNote({ tenancy }: { tenancy: Tenancy }) {
     return <Notice tone="warn">Declined: {tenancy.declineReason}</Notice>
   }
   if (tenancy.status === "ACTIVE" || tenancy.status === "ENDED") {
+    // An owner's add stands at once (LT-1); the tenant confirms it from their side.
+    if (tenancy.initiatedBy === "LANDLORD" && tenancy.myRole === "LANDLORD" && !tenancy.confirmedAt)
+      return (
+        <Notice tone="teal">
+          Added by you. It stands now, marked &ldquo;Not verified yet&rdquo;. If your tenant is on{" "}
+          {BRAND.name} with this email or phone, they can confirm it from their side.
+        </Notice>
+      )
     // A tenant's own record (D-142) stands without the owner; the team verifies it later.
+    if (tenancy.myRole === "TENANT" && tenancy.actions.notMe) return null
     return tenancy.confirmedAt ? (
       <Notice tone="teal">
         Confirmed on {dateLabel(tenancy.confirmedAt)}. Its confirmed rent shows in the home&apos;s
@@ -79,7 +89,7 @@ function ReviewCta({ tenancy }: { tenancy: Tenancy }) {
     return <MyReviewLink tenancy={tenancy} size="default" />
   if (tenancy.homeReviewStatus) return null
   const reviews = reviewWindow(tenancy, today())
-  if (reviews.state === "none") return null
+  if (reviews.state === "none" || reviews.state === "needs_start") return null
   if (reviews.state === "open")
     return (
       <Button asChild data-testid="tenancy-write-review">
@@ -176,6 +186,11 @@ export default function TenancyPage() {
               <dt className="text-ink-500">Other side</dt>
               <dd className="font-semibold text-ink-900">
                 {counterparty(tenancy)}
+                {linkLabel(tenancy) && (
+                  <span className="ml-2 font-normal text-ink-500" data-testid="tenancy-link-state">
+                    {linkLabel(tenancy)}
+                  </span>
+                )}
                 {/* The owner of a confirmed tenancy may open the tenant's profile (D-54, S2). */}
                 {tenancy.myRole === "LANDLORD" &&
                   tenancy.tenant &&
@@ -191,7 +206,7 @@ export default function TenancyPage() {
               </dd>
             </div>
             <div>
-              <dt className="text-ink-500">Requested by</dt>
+              <dt className="text-ink-500">Added by</dt>
               <dd className="font-semibold text-ink-900">
                 {tenancy.initiatedBy === tenancy.myRole
                   ? "You"
@@ -201,6 +216,16 @@ export default function TenancyPage() {
                 on {dateLabel(tenancy.createdAt)}
               </dd>
             </div>
+            {tenancy.myRole === "LANDLORD" && (tenancy.inviteEmail || tenancy.invitePhone) && (
+              <div data-testid="tenancy-contact">
+                <dt className="inline-flex items-center gap-1 text-ink-500">
+                  Tenant contact <LockIcon size={12} aria-label="private" />
+                </dt>
+                <dd className="font-semibold break-all text-ink-900">
+                  {[tenancy.inviteEmail, tenancy.invitePhone].filter(Boolean).join(" · ")}
+                </dd>
+              </div>
+            )}
             <div>
               <dt className="text-ink-500">Starting rent</dt>
               <dd className="num font-semibold text-ink-900">

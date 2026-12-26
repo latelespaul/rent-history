@@ -5,9 +5,10 @@ import { daysAgo, devLogin } from "./support"
  * Click-test bug: a whole home could get a second active tenancy (fixed in #42).
  *
  * A landlord adds a property and submits it for review. Listings go public only after an admin
- * approves them, and the admin console has no listing approval yet, so the invite then runs on
+ * approves them, and the admin console has no listing approval yet, so the add then runs on
  * one of the landlord's seeded published homes: its current tenant moves out, the landlord
- * invites a new tenant, the tenant confirms, and a second overlapping invite is refused.
+ * adds a new tenant (it stands at once, landlord-adds-tenant S3), the tenant confirms it ("Yes,
+ * I rented it"), and a second overlapping stay is refused.
  *
  * Each project uses its own seed landlord, home and tenants, so the desktop and mobile runs do
  * not meet each other's tenancies on the one shared database.
@@ -49,10 +50,10 @@ async function invite(page: Page, home: string, email: string, startDate: string
   const property = form.getByLabel("Property")
   const value = await property.locator("option", { hasText: home }).getAttribute("value")
   await property.selectOption(value ?? "")
-  await form.getByLabel("Tenant email").fill(email)
-  await form.getByLabel("Start date").fill(startDate)
-  await form.getByLabel("Monthly rent (₹)").fill("21000")
-  await form.getByRole("button", { name: "Send invite" }).click()
+  await form.getByLabel(/Tenant email/).fill(email)
+  await form.getByLabel(/Moved in/).fill(startDate)
+  await form.getByLabel(/Monthly rent/).fill("21000")
+  await form.getByRole("button", { name: "Add tenant" }).click()
   return form
 }
 
@@ -109,9 +110,8 @@ test("landlord adds a home, invites a tenant who confirms, and a second tenancy 
   await test.step("landlord invites a new tenant", async () => {
     await invite(page, cast.home, cast.tenantEmail, daysAgo(5))
     await expect(page).toHaveURL(/\/tenancies\/[^/?]+$/)
-    await expect(
-      page.getByRole("heading", { level: 1 }).getByText("Waiting for confirmation"),
-    ).toBeVisible()
+    await expect(page.getByRole("heading", { level: 1 }).getByText("Active")).toBeVisible()
+    await expect(page.getByTestId("tenancy-link-state")).toHaveText("Not linked yet")
   })
 
   await test.step("the tenant confirms", async () => {
@@ -121,7 +121,7 @@ test("landlord adds a home, invites a tenant who confirms, and a second tenancy 
       .getByRole("region", { name: /needs your action/i })
       .getByRole("article")
       .filter({ hasText: cast.home })
-    await request.getByRole("button", { name: "Confirm tenancy" }).click()
+    await request.getByRole("button", { name: "Yes, I rented it" }).click()
     await expect(request).toHaveCount(0)
     await openTenancy(page, cast.home, /^Current/)
     await expect(page.getByRole("heading", { level: 1 }).getByText("Active")).toBeVisible()

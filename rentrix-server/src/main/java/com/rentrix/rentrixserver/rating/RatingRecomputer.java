@@ -16,6 +16,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,9 +48,9 @@ public class RatingRecomputer {
 	public static final BigDecimal DEFAULT_PRIOR = new BigDecimal("3.5");
 	public static final int PRIOR_MIN_REVIEWS = 50;
 
-	/** The most recent tenancy first: start date, then creation order. */
+	/** The most recent tenancy first: start date (an undated one by its creation day, LT-12), then creation order. */
 	private static final Comparator<Review> NEWEST_TENANCY_FIRST = Comparator
-		.comparing((Review r) -> r.getTenancy().getStartDate()).reversed()
+		.comparing((Review r) -> startOrCreated(r.getTenancy())).reversed()
 		.thenComparing(Comparator.comparing((Review r) -> r.getTenancy().getId()).reversed());
 
 	private final RatingSourceRepository source;
@@ -219,4 +221,10 @@ public class RatingRecomputer {
 		return value == null ? null : BigDecimal.valueOf(((Number) value).doubleValue()).setScale(2, RoundingMode.HALF_UP);
 	}
 	
+	/** The tenancy's start date, or the day it was created when it has none (LT-12). */
+	private static LocalDate startOrCreated(Tenancy tenancy) {
+		return tenancy.getStartDate() != null ? tenancy.getStartDate()
+			: LocalDate.ofInstant(tenancy.getCreatedAt(), ZoneOffset.UTC);
+	}
+
 }

@@ -80,7 +80,20 @@ export function tenancyHome(t: Pick<Tenancy, "property">): string {
 export function counterparty(t: Tenancy): string {
   if (t.myRole === "TENANT") return `Landlord ${t.landlord.shortName}`
   if (t.tenant) return `Tenant ${t.tenant.shortName}`
+  if (t.tenantLabel) return `Tenant ${t.tenantLabel}`
   return t.inviteEmail ? `Invited ${t.inviteEmail}` : "Tenant not linked yet"
+}
+
+/** Shown for a stay added with no dates (LT-12). */
+export const DATES_NOT_GIVEN = "Dates not given"
+
+/**
+ * The owner's view of the tenant they added (S3): "Tenant confirmed" once they backed it, else
+ * "Not linked yet", which also covers a match the owner must not learn of (LT-3).
+ */
+export function linkLabel(t: Pick<Tenancy, "linkState" | "myRole">): string | null {
+  if (t.myRole !== "LANDLORD" || !t.linkState || t.linkState === "NONE") return null
+  return t.linkState === "CONFIRMED" ? "Tenant confirmed" : "Not linked yet"
 }
 
 /** A whole number from a form field, or undefined when empty. */
@@ -101,7 +114,10 @@ export function rentLine(tenancy: Tenancy): string {
   if (tenancy.currentRentInr === null) return monthlyRent(tenancy.initialRentInr)
   const label = tenancy.status === "ACTIVE" ? "Current rent" : "Last rent"
   const from = dateLabel(tenancy.currentRentFrom ?? tenancy.startDate)
-  return `${label} ${rupees(tenancy.currentRentInr)} / month from ${from}`
+  // An undated stay's rent has no "from" month (LT-12).
+  return from
+    ? `${label} ${rupees(tenancy.currentRentInr)} / month from ${from}`
+    : `${label} ${rupees(tenancy.currentRentInr)} / month`
 }
 
 /**
@@ -113,7 +129,8 @@ export function rentChangeMonths(
   t: Pick<Tenancy, "startDate" | "endDate">,
   now: string = today(),
 ): { min: string; max: string; initial: string } {
-  const min = t.startDate.slice(0, 7)
+  // An undated stay takes no rent change (LT-12); the caller hides the form, this only stays safe.
+  const min = (t.startDate ?? now).slice(0, 7)
   const thisMonth = now.slice(0, 7)
   const end = t.endDate?.slice(0, 7)
   const last = end && end < thisMonth ? end : thisMonth

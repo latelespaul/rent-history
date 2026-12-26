@@ -16,6 +16,8 @@ import com.rentrix.rentrixserver.tenancy.dto.UpdateRentRecordRequest;
 import com.rentrix.rentrixserver.tenancy.dto.UpdateTenancyRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -82,6 +84,12 @@ public class TenancyController {
 		return tenancies.confirm(id, caller);
 	}
 	
+	/** The tenant an owner's add linked answers "Not me" (LT-4). */
+	@PostMapping("/tenancies/{id}/not-me")
+	public TenancyView notMe(@PathVariable UUID id, @AuthenticationPrincipal AuthenticatedUser caller) {
+		return tenancies.notMe(id, caller);
+	}
+	
 	@PostMapping("/tenancies/{id}/decline")
 	public TenancyView decline(@PathVariable UUID id, @Valid @RequestBody(required = false) DeclineTenancyRequest request,
 		@AuthenticationPrincipal AuthenticatedUser caller) {
@@ -113,7 +121,16 @@ public class TenancyController {
 		@RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
 		@RequestParam(required = false) String sort, @AuthenticationPrincipal AuthenticatedUser caller) {
 		Set<TenancyStatus> statuses = status == null || status.isEmpty() ? Set.of() : EnumSet.copyOf(status);
-		return tenancies.mine(caller, role, statuses, PageRequests.of(page, size, sort, MINE_SORTS, DEFAULT_MINE_SORT));
+		return tenancies.mine(caller, role, statuses,
+			undatedLast(PageRequests.of(page, size, sort, MINE_SORTS, DEFAULT_MINE_SORT)));
+	}
+	
+	/** {@code sort=start}: undated stays (LT-12) come last in either direction, whatever the database's NULL order. */
+	static Pageable undatedLast(Pageable pageable) {
+		Sort sort = Sort.by(pageable.getSort().stream()
+			.map(order -> order.getProperty().equals("startDate") ? order.nullsLast() : order)
+			.toList());
+		return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sort);
 	}
 	
 	@GetMapping("/tenancies/{id}/rent-records")
